@@ -1,5 +1,8 @@
-#include "reader_sha256.h"
+#include "sha256.h"
 
+#include <cstdint>
+
+#include <windows.h>
 #include <bcrypt.h>
 
 namespace tw {
@@ -18,18 +21,19 @@ Sha256::~Sha256() {
   if (alg_ != nullptr) BCryptCloseAlgorithmProvider(alg_, 0);
 }
 
-void Sha256::update(const void* data, size_t size) {
-  if (hash_ == nullptr || failed_) return;
+bool Sha256::update(const void* data, size_t size) {
+  if (hash_ == nullptr || failed_) return false;
   const auto* p = static_cast<const uint8_t*>(data);
   while (size > 0) {
     const ULONG chunk = size > (1u << 30) ? (1u << 30) : static_cast<ULONG>(size);
     if (BCryptHashData(hash_, const_cast<PUCHAR>(p), chunk, 0) != 0) {
       failed_ = true;
-      return;
+      return false;
     }
     p += chunk;
     size -= chunk;
   }
+  return true;
 }
 
 std::string Sha256::finish_hex() {

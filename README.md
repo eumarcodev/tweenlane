@@ -6,7 +6,8 @@ Tweenlane takes two consecutive video frames and synthesizes the frame between
 them, to raise the frame rate of ordinary video that carries no depth and no
 motion vectors.
 
-> **Status: planning.** There is no code yet. See the [plan](docs/PLAN.md).
+> **Status: early development.** The test tools exist (a memory watchdog, a synthetic video
+> generator and a video reader); there is no frame generator yet. See the [plan](docs/PLAN.md).
 
 ## Goals
 
@@ -22,8 +23,8 @@ motion vectors.
 
 AI writes much of the code and analysis in this project, but nothing here is improvised. The
 problem, the goals, the acceptance criteria and the quality rules are mine, and the AI works inside
-them. They are the same rules I apply in my professional work. Tweenlane is still in planning, so
-for now they are commitments; each one will be checkable in the repository as the work lands.
+them. They are the same rules I apply in my professional work. Most of them are still
+commitments; each one will be checkable in the repository as the work lands.
 
 1. **Measure before claiming.** A gain counts only with a real measurement: the same PC, driver,
    videos and settings, with the mean, p95 and p99 (never a single number) and without the warm-up.
@@ -90,9 +91,13 @@ This project is built with AI, and we want to be clear about how.
 
 **Models**
 - **Claude Opus 5.5** (`claude-opus-5-5`), in [Claude Code](https://claude.com/claude-code): the
-  main agent, working with the author. So far it did the research, the plan and this README. Its
-  commits carry the `Co-Authored-By: Claude Opus 5.5` trailer. A helper agent read some of the web
-  pages used in the research.
+  main agent, working with the author. It orchestrates the work, reviews it and did the research,
+  the plan, this README and the watchdog. Its commits carry the `Co-Authored-By: Claude Opus 5.5`
+  trailer. A helper agent read some of the web pages used in the research.
+- **Claude Sonnet 5.5** (`claude-sonnet-5-5`): wrote the build skeleton, the synthetic generator
+  and the video reader, as agents started by the orchestrator. Its commits carry the
+  `Co-Authored-By: Claude Sonnet 5.5` trailer. Every diff is reviewed by the orchestrator before it
+  is merged.
 
 **What stays with the author:** every decision, the approval of every plan, download, license and
 publication, the visual check of the picture, and the hardware itself.
@@ -104,12 +109,25 @@ targets, not measurements.
 - **A passing reading taken as the state of the PC (30 November 2026):** the first version of the
   plan said that no GPU test could start, from one reading of 14.95 GB of VRAM in use and 3.2 GB of
   committed memory free. A second reading, taken at the end of the same session, showed 3.23 GB and
-  19.9 GB. The cause of the change is not known. The plan now asks for ten minutes of
+  19.9 GB. The author later said that LM Studio was running during the first reading; that was not measured. The plan now asks for ten minutes of
   stable readings before the first GPU test.
 - **A Git command without its directory (30 November 2026):** the AI's first attempt to create the
   repository relied on the shell's current directory, which can act on the wrong repository. A
   safety hook on the author's PC blocked it before anything ran, and it was repeated with the
   directory named in each command.
+- **A header that hid another one (30 November 2026):** a shared header named `process.h` hid the C
+  runtime header of the same name that `<thread>` needs. The build of three later tasks failed on
+  it, and the review of the first task missed it. The header was renamed.
+- **A splitter that said "clean end" after a failure (30 November 2026):** the splitter of the video
+  reader reported a clean end on the call after a failure, so a truncated video could pass as
+  complete. Its tests never called it twice. It was found by reading the code in review, and fixed
+  with a test that failed first.
+- **A frame count that was one short (30 November 2026):** the plan said that a 10 s clip gives 300
+  evaluated frames with 600 source frames. The last pair needs one more frame. It was found while
+  reviewing the reader, and the plan was corrected.
+- **A completion port closed too early (30 November 2026):** the watchdog closed its completion port
+  while the sensor thread could still post to it. Its author's own review found it. No test covers
+  it.
 
 ## License
 

@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "check.h"
-#include "process.h"
+#include "win_process.h"
 #include "synth.h"
-#include "synth_sha256.h"
+#include "sha256.h"
 
 namespace {
 
@@ -48,7 +48,7 @@ Frame render(const Generator& gen, std::int64_t k, int threads = 1) {
 
 std::string hash_clip(const Config& cfg, int threads) {
   const Generator gen(cfg);
-  tw::synth::Sha256 sha;
+  tw::Sha256 sha;
   Frame f(gen.frame_bytes());
   for (std::int64_t k = 0; k < cfg.frames; ++k) {
     gen.render(k, f.data(), threads);
@@ -530,7 +530,7 @@ void test_program(const std::wstring& exe) {
   TW_CHECK(code == 0);
   const Generator gen(cfg);
   TW_CHECK(bytes.size() == 3 * gen.frame_bytes());
-  tw::synth::Sha256 sha;
+  tw::Sha256 sha;
   sha.update(bytes.data(), bytes.size());
   TW_CHECK(sha.finish_hex() == hash_clip(cfg, 1));
 

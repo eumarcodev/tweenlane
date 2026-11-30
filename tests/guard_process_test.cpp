@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "check.h"
-#include "process.h"
+#include "win_process.h"
 
 namespace {
 

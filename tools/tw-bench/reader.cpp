@@ -7,8 +7,10 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <system_error>
+#include <thread>
 
-#include "process.h"
+#include "win_process.h"
 
 namespace tw {
 
@@ -103,39 +105,6 @@ std::string win_error(const char* what) {
 
 enum class IoStatus { kOk, kEof, kTimeout, kError };
 
-// A minimal thread. std::thread is not used: its header includes <process.h>, which the include
-// path of the tools resolves to tools/common/process.h.
-class Thread {
- public:
-  Thread() = default;
-  explicit Thread(std::function<void()> fn) : fn_(new std::function<void()>(std::move(fn))) {
-    handle_.reset(CreateThread(nullptr, 0, &Thread::entry, fn_.get(), 0, nullptr));
-  }
-  Thread(const Thread&) = delete;
-  Thread& operator=(const Thread&) = delete;
-  Thread& operator=(Thread&& other) noexcept {
-    join();
-    fn_ = std::move(other.fn_);  // the running thread keeps pointing at the same function object
-    handle_ = std::move(other.handle_);
-    return *this;
-  }
-  ~Thread() { join(); }
-  bool joinable() const noexcept { return static_cast<bool>(handle_); }
-  void join() {
-    if (!handle_) return;
-    WaitForSingleObject(handle_.get(), INFINITE);
-    handle_.reset();
-  }
-
- private:
-  static DWORD WINAPI entry(void* fn) {
-    (*static_cast<std::function<void()>*>(fn))();
-    return 0;
-  }
-  std::unique_ptr<std::function<void()>> fn_;
-  Handle handle_;
-};
-
 // A child program with stdout and stderr in anonymous pipes, stdin on NUL, in a kill-on-close job.
 class Child {
  public:
@@ -144,10 +113,11 @@ class Child {
                                       size_t stderr_tail_max, std::string* error) {
     std::unique_ptr<Child> c(new Child(stderr_tail_max));
     if (!c->spawn(program, args, error)) return nullptr;
-    c->worker_ = Thread([p = c.get()] { p->worker_loop(); });
-    c->err_thread_ = Thread([p = c.get()] { p->stderr_loop(); });
-    if (!c->worker_.joinable() || !c->err_thread_.joinable()) {
-      if (error != nullptr) *error = win_error("CreateThread");
+    try {
+      c->worker_ = std::thread([p = c.get()] { p->worker_loop(); });
+      c->err_thread_ = std::thread([p = c.get()] { p->stderr_loop(); });
+    } catch (const std::system_error& e) {  // the destructor ends a thread that did start
+      if (error != nullptr) *error = std::string("could not start a thread: ") + e.what();
       return nullptr;
     }
     return c;
@@ -362,7 +332,7 @@ class Child {
 
   Handle process_, job_, out_read_, err_read_;
   DWORD pid_ = 0;
-  Thread worker_, err_thread_;
+  std::thread worker_, err_thread_;
 
   std::mutex m_;
   std::condition_variable cv_;

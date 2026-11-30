@@ -1,5 +1,5 @@
-#ifndef TWEENLANE_TOOLS_COMMON_PROCESS_H
-#define TWEENLANE_TOOLS_COMMON_PROCESS_H
+#ifndef TWEENLANE_TOOLS_COMMON_WIN_PROCESS_H
+#define TWEENLANE_TOOLS_COMMON_WIN_PROCESS_H
 
 // Windows helpers shared by the tools: command-line quoting, UTF-8 <-> UTF-16 and an owning HANDLE.
 
@@ -64,4 +64,4 @@ class Handle {
 
 }  // namespace tw
 
-#endif  // TWEENLANE_TOOLS_COMMON_PROCESS_H
+#endif  // TWEENLANE_TOOLS_COMMON_WIN_PROCESS_H
