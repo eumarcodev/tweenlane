@@ -56,3 +56,32 @@ reading by the project, not legal advice.
 - **Allowed here:** use the weights only for local measurement, as a fixed instrument.
 - **Not done here:** distribute the weights (the metrics tool never downloads them: a missing file is
   an error), or use them, or any score derived from them, to train or tune an engine.
+
+## Test videos: game recordings of the Xiph.org collection
+
+- **Read:** `copyright.txt` of https://media.xiph.org/video/derf/twitch/ on 30 November 2026, in full. It
+  places the recordings in the public domain, and says that they may contain copyrighted work that can
+  only be used in compliance with fair use. The games are the work of their owners.
+- **What was taken:** by HTTP range, frames 1200 to 1800 of each y4m file, with its header in front.
+
+| Clip | SHA-256 of the excerpt file |
+|---|---|
+| GTAV | `a9d213313c51795a0ac3b7b7f57c7eb5631be8b85eb868de3079b5f3e12db46f` |
+| WITCHER3 | `4e0e60c716103ec98312f6473484af08eed31c01bcc4f044888c58dca65246ba` |
+| CSGO | `4b9fd638335006f734c23fd714b77afec4fd1c7916e75274de6dfc641d7e735b` |
+| EuroTruckSimulator2 | `45bfa6fa5337862897d43dc3ba94009c06681c91015897eaefb7007ba4e84f48` |
+| RUST | `001fe25a1838439a3f3d46117b1bf878715f2caac1133b46e477b416bf5824b3` |
+
+- **Allowed here:** local measurement.
+- **Not done here:** put any frame in the repository, publish one, or train on them.
+
+## RIFE: code and weights
+
+- **Read:** the LICENSE files of hzwer/Practical-RIFE, hzwer/ECCV2022-RIFE and nihui/rife-ncnn-vulkan (all
+  MIT), and the README of Practical-RIFE, which puts the content of its model links under the same MIT
+  license, on 30 November 2026.
+- **What was taken:** `RIFEv4.25_0919.zip` from the link in that README, SHA-256
+  `e63d481b7ae5d4a4e6ad7ac5b410ff78f3bf7be3b51b2e38ca8152747abde5b4`.
+- **Not verified:** the rights of the data it was trained on.
+- **Allowed here:** offline comparison, on the CPU, as a reference of quality.
+- **Not done here:** put the code or the weights in the repository, distribute them, or train with them.
