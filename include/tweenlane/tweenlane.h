@@ -111,9 +111,15 @@ typedef struct tw_tween {
   int64_t target_ns; /* middle of the pair plus the delay; 0 with the reason FIRST */
   /* Only with TW_OK. Owned by the session; COMMON state, and it must come back in COMMON. */
   ID3D12Resource* texture;
+  /* With TW_OK, and with a late TW_HOLD: reached when the GPU work of the pair ends. A late one has
+   * nothing to show, but a measurement needs to know how long it took. */
   ID3D12Fence* ready_fence;
   uint64_t ready_value;
-  uint64_t token; /* identifies the output in tw_give_back */
+  uint64_t token; /* only with TW_OK; identifies the output in tw_give_back */
+  /* GPU time of the engine's work for this pair, by timestamps on the queue of the session. The
+   * copy of the picture is not in it. 0 when not available: a hold, except a late one whose work
+   * had already ended. */
+  uint64_t gpu_ns;
 } tw_tween;
 
 typedef struct tw_stats {

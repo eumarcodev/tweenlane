@@ -31,6 +31,7 @@ struct Result {
   int64_t deadline = 0;
   uint64_t value = 0;  // fence value of the tween
   int output = -1;
+  int timed = -1;      // set when taken: the output its finished work wrote, also for a late one
   uint64_t token = 0;  // set when taken
 };
 

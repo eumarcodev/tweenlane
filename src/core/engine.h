@@ -3,6 +3,8 @@
 
 #include <d3d12.h>
 
+#include <cstdint>
+
 namespace tw {
 
 // What generates the tween. One engine belongs to one session.
@@ -15,6 +17,9 @@ class Engine {
   // away without being executed. Must not wait for the GPU.
   virtual bool record(ID3D12GraphicsCommandList* list, ID3D12Resource* a, ID3D12Resource* b,
                       ID3D12Resource* out) = 0;
+
+  // Video memory the engine allocated by itself, in bytes.
+  virtual uint64_t vram_bytes() const { return 0; }
 };
 
 }  // namespace tw

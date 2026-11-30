@@ -1,0 +1,26 @@
+# Writes the header with the commit. "-dirty": a tracked file was changed. The file is only touched
+# when its text changes, so nothing is compiled again for no reason.
+set(commit "unknown")
+if(GIT)
+  execute_process(COMMAND "${GIT}" -C "${SOURCE}" rev-parse HEAD
+    OUTPUT_VARIABLE head OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE failed ERROR_QUIET)
+  if(NOT failed)
+    execute_process(COMMAND "${GIT}" -C "${SOURCE}" status --porcelain --untracked-files=no
+      OUTPUT_VARIABLE changes RESULT_VARIABLE failed ERROR_QUIET)
+    if(failed)
+      set(commit "${head}-unknown")
+    elseif(changes)
+      set(commit "${head}-dirty")
+    else()
+      set(commit "${head}")
+    endif()
+  endif()
+endif()
+set(text "#define TW_GIT_COMMIT \"${commit}\"\n")
+set(old "")
+if(EXISTS "${OUTPUT}")
+  file(READ "${OUTPUT}" old)
+endif()
+if(NOT old STREQUAL text)
+  file(WRITE "${OUTPUT}" "${text}")
+endif()

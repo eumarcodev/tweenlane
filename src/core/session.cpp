@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <wrl/client.h>
 
+#include <cstddef>
 #include <new>
 #include <utility>
 
@@ -19,6 +20,11 @@ using namespace tw;
 
 constexpr uint64_t kCloseTimeoutMs = 2000;
 constexpr int64_t kDefaultMarginNs = 2'000'000;
+// Timestamps: two per input (its copy) and two per output (the engine). The list of the pair
+// resolves them into four values per output, so they live exactly as long as the output: the next
+// pair that uses it starts only after this one ended and its result was taken or dropped.
+constexpr UINT kOutputQuery = 2 * kRing;
+constexpr UINT kQueries = kOutputQuery + 2 * kOutputs;
 constexpr uint32_t kMaxSize = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 
 DXGI_FORMAT dxgi_format(uint32_t format) {
@@ -79,6 +85,9 @@ struct tw_session {
   tw_status give_back(const tw_tween& tween, ID3D12Fence* fence, uint64_t value);
   tw_status stats(tw_stats& out);
   tw_status close(bool& may_free);
+  bool last_ticks(PairTicks& out) const;
+  uint64_t engine_bytes() const { return engine_->vram_bytes(); }
+  ID3D12CommandQueue* queue() const { return queue_.Get(); }
 
   // For failures after the schedule changed, and for exceptions stopped at the C boundary.
   tw_status fail() {
@@ -104,7 +113,9 @@ struct tw_session {
   tw_status read_completed(uint64_t& completed);
   bool same_device(ID3D12DeviceChild* object) const;
   bool usable_texture(ID3D12Resource* texture) const;
+  HRESULT init_timestamps();
   tw_status submit(uint64_t value);
+  void stamp(UINT query) { list_->EndQuery(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, query); }
 
   tw_setup setup_;
   ComPtr<ID3D12Device> device_;
@@ -112,6 +123,12 @@ struct tw_session {
   ComPtr<ID3D12Fence> fence_;
   ComPtr<ID3D12CommandAllocator> pair_allocator_;
   ComPtr<ID3D12GraphicsCommandList> list_;
+  ComPtr<ID3D12QueryHeap> queries_;
+  ComPtr<ID3D12Resource> ticks_buffer_;
+  const PairTicks* ticks_ = nullptr;  // one per output, in ticks_buffer_, which stays mapped
+  uint64_t tick_frequency_ = 0;
+  PairTicks last_ticks_;
+  bool has_last_ticks_ = false;
   std::unique_ptr<Engine> engine_;
   Input inputs_[kRing];
   Output outputs_[kOutputs];
@@ -225,9 +242,37 @@ tw_status tw_session::init(std::unique_ptr<Engine> engine) {
                                     nullptr, IID_PPV_ARGS(&list_));
   }
   if (SUCCEEDED(hr)) hr = list_->Close();
+  if (SUCCEEDED(hr)) hr = init_timestamps();
   if (SUCCEEDED(hr)) return TW_OK;
   if (alive() == TW_DEVICE_LOST) return TW_DEVICE_LOST;
   return hr == E_OUTOFMEMORY ? TW_NO_MEMORY : TW_FAILED;
+}
+
+HRESULT tw_session::init_timestamps() {
+  HRESULT hr = queue_->GetTimestampFrequency(&tick_frequency_);
+  if (FAILED(hr)) return hr;
+  D3D12_QUERY_HEAP_DESC heap = {};
+  heap.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+  heap.Count = kQueries;
+  hr = device_->CreateQueryHeap(&heap, IID_PPV_ARGS(&queries_));
+  if (FAILED(hr)) return hr;
+  D3D12_RESOURCE_DESC desc = {};
+  desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  desc.Width = sizeof(PairTicks) * kOutputs;  // system memory, not counted in vram_bytes
+  desc.Height = 1;
+  desc.DepthOrArraySize = 1;
+  desc.MipLevels = 1;
+  desc.SampleDesc.Count = 1;
+  desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  D3D12_HEAP_PROPERTIES readback = {};
+  readback.Type = D3D12_HEAP_TYPE_READBACK;
+  hr = device_->CreateCommittedResource(&readback, D3D12_HEAP_FLAG_NONE, &desc,
+                                        D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                        IID_PPV_ARGS(&ticks_buffer_));
+  void* mapped = nullptr;
+  if (SUCCEEDED(hr)) hr = ticks_buffer_->Map(0, nullptr, &mapped);
+  ticks_ = static_cast<const PairTicks*>(mapped);
+  return hr;
 }
 
 // Executes the closed list, then signals `value`.
@@ -284,12 +329,15 @@ tw_status tw_session::feed(const tw_picture& picture, tw_release& release) {
       transition(picture.texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
       transition(input.texture.Get(), D3D12_RESOURCE_STATE_COMMON,
                  D3D12_RESOURCE_STATE_COPY_DEST)};
+  const UINT copy_query = 2 * static_cast<UINT>(accepted.slot);
+  stamp(copy_query);
   list_->ResourceBarrier(2, barriers);
   record_copy(list_.Get(), input.texture.Get(), picture.texture);
   for (D3D12_RESOURCE_BARRIER& barrier : barriers) {
     std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
   }
   list_->ResourceBarrier(2, barriers);
+  stamp(copy_query + 1);
   if (FAILED(list_->Close())) return fail();
 
   input.host_texture = picture.texture;
@@ -306,8 +354,16 @@ tw_status tw_session::feed(const tw_picture& picture, tw_release& release) {
     return fail();
   }
   Output& output = outputs_[accepted.output];
+  const UINT pair_query = kOutputQuery + 2 * static_cast<UINT>(accepted.output);
+  stamp(pair_query);
   const bool generate = engine_->record(list_.Get(), inputs_[accepted.a_slot].texture.Get(),
                                         input.texture.Get(), output.texture.Get());
+  stamp(pair_query + 1);
+  const uint64_t ticks_at = sizeof(PairTicks) * static_cast<uint64_t>(accepted.output);
+  list_->ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, copy_query, 2,
+                          ticks_buffer_.Get(), ticks_at);
+  list_->ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, pair_query, 2,
+                          ticks_buffer_.Get(), ticks_at + offsetof(PairTicks, begin));
   if (FAILED(list_->Close())) return fail();
   if (!generate) {
     schedule_.engine_hold();
@@ -334,13 +390,26 @@ tw_status tw_session::take(int64_t now, tw_tween& out) {
   out.a_id = result.a_id;
   out.b_id = result.b_id;
   out.target_ns = result.target;
-  if (status == TW_OK) {
-    out.texture = outputs_[result.output].texture.Get();
+  if (status == TW_OK || result.reason == TW_REASON_LATE) {
     out.ready_fence = fence_.Get();
     out.ready_value = result.value;
+  }
+  has_last_ticks_ = result.timed >= 0;
+  if (has_last_ticks_) {
+    // The fence has passed the value of this pair, so the GPU has finished writing these.
+    last_ticks_ = ticks_[result.timed];
+    out.gpu_ns = ticks_to_ns(last_ticks_.begin, last_ticks_.end, tick_frequency_);
+  }
+  if (status == TW_OK) {
+    out.texture = outputs_[result.output].texture.Get();
     out.token = result.token;
   }
   return status;
+}
+
+bool tw_session::last_ticks(PairTicks& out) const {
+  out = has_last_ticks_ ? last_ticks_ : PairTicks{};
+  return has_last_ticks_;
 }
 
 tw_status tw_session::give_back(const tw_tween& tween, ID3D12Fence* fence, uint64_t value) {
@@ -382,6 +451,20 @@ tw_status tw_session::close(bool& may_free) {
 }
 
 namespace tw {
+
+bool last_ticks(const tw_session* session, PairTicks& out) { return session->last_ticks(out); }
+
+uint64_t engine_bytes(const tw_session* session) { return session->engine_bytes(); }
+
+ID3D12CommandQueue* session_queue(const tw_session* session) { return session->queue(); }
+
+uint64_t ticks_to_ns(uint64_t begin, uint64_t end, uint64_t frequency) {
+  if (frequency == 0 || end < begin) return 0;
+  // In two parts, so that nothing overflows for any real frequency.
+  constexpr uint64_t kSecond = 1'000'000'000;
+  const uint64_t ticks = end - begin;
+  return ticks / frequency * kSecond + ticks % frequency * kSecond / frequency;
+}
 
 tw_status open_session(const tw_setup* setup, std::unique_ptr<Engine> engine, tw_session** out) {
   if (out == nullptr) return TW_BAD_ARGUMENT;

@@ -153,6 +153,8 @@ tw_status Schedule::take(int64_t now, uint64_t completed, Result& out) {
   if (head.reason == TW_REASON_NONE) {
     if (now > head.deadline) {
       // The GPU may still be writing it. accept() gives no output away while it is.
+      // The timestamps of a finished one stay valid until the next accept().
+      if (head.value <= completed) head.timed = head.output;
       release_output(head.output);
       head.output = -1;
       head.reason = TW_REASON_LATE;
@@ -162,6 +164,7 @@ tw_status Schedule::take(int64_t now, uint64_t completed, Result& out) {
     } else {
       Output& output = outputs_[head.output];
       output.state = Output::State::taken;
+      head.timed = head.output;
       output.token = head.token = next_token_++;
       ++stats_.delivered;
     }
