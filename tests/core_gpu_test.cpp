@@ -338,6 +338,7 @@ class CopyEngine : public tw::Engine {
     list->ResourceBarrier(2, back);
     return !control_.hold;  // what was recorded must be thrown away
   }
+  uint64_t vram_bytes() const override { return 12345; }
 
  private:
   Control& control_;
@@ -645,6 +646,83 @@ void test_release_fence() {
     TW_CHECK(c.tween.texture != nullptr && host.holds(c.tween.texture, id));
     TW_CHECK(c.give(c.tween) == TW_OK);
   }
+  TW_CHECK(c.close() == TW_OK);
+  TW_CHECK(host.errors() == 0);
+}
+
+// The timestamps of every pair are its own: ordered after the ones before, whatever is waiting.
+void test_gpu_time() {
+  TW_CHECK(tw::ticks_to_ns(5, 5, 100) == 0);
+  TW_CHECK(tw::ticks_to_ns(5, 4, 100) == 0 && tw::ticks_to_ns(0, 9, 0) == 0);
+  TW_CHECK(tw::ticks_to_ns(10, 13, 100'000'000) == 30);
+  TW_CHECK(tw::ticks_to_ns(0, 1'000'000'000'000, 100'000'000) == 10'000'000'000'000);
+  TW_CHECK(tw::ticks_to_ns(0, 2, 3) == 666'666'666);
+
+  Host host;
+  Client c(host, TW_FORMAT_RGBA8, 512, 512);
+  uint64_t frequency = 0;
+  must(tw::session_queue(c.session)->GetTimestampFrequency(&frequency), "GetTimestampFrequency");
+  TW_CHECK(tw::engine_bytes(c.session) == 12345);
+  tw::PairTicks ticks;
+  uint64_t last_end = 0;
+  const auto check_ticks = [&] {
+    TW_CHECK(tw::last_ticks(c.session, ticks));
+    TW_CHECK(ticks.copy_begin >= last_end && ticks.copy_end > ticks.copy_begin);
+    TW_CHECK(ticks.begin >= ticks.copy_end && ticks.end > ticks.begin);
+    TW_CHECK(c.tween.gpu_ns > 0);
+    TW_CHECK(c.tween.gpu_ns == tw::ticks_to_ns(ticks.begin, ticks.end, frequency));
+    last_end = ticks.end;
+  };
+  TW_CHECK(c.feed(0) == TW_OK && c.drain());
+  TW_CHECK(c.take_hold(TW_REASON_FIRST));
+  TW_CHECK(c.tween.gpu_ns == 0 && !tw::last_ticks(c.session, ticks));
+  // One, two and then three results waiting, so that the slots come back in every order.
+  uint64_t id = 1;
+  for (int round = 0; round < 6; ++round) {
+    const int waiting = round % 3 + 1;
+    for (int i = 0; i < waiting; ++i) TW_CHECK(c.feed(id++) == TW_OK && c.drain(1));
+    for (int i = 0; i < waiting; ++i) {
+      TW_CHECK(c.take() == TW_OK);
+      check_ticks();
+      TW_CHECK(c.give(c.tween) == TW_OK);
+    }
+  }
+  // Nothing is given before the work ended.
+  const ComPtr<ID3D12Fence> gate = host.make_fence();
+  ComPtr<ID3D12Resource> tex = c.texture();
+  TW_CHECK(wait(host.fence.Get(), host.write(tex.Get(), id)));
+  TW_CHECK(c.feed_raw(tex.Get(), id, gate.Get(), 1) == TW_OK);
+  TW_CHECK(c.take() == TW_NOT_READY && c.tween.gpu_ns == 0);
+  must(gate->Signal(1), "Signal");
+  TW_CHECK(c.drain(1));
+  TW_CHECK(c.take() == TW_OK);
+  check_ticks();
+  TW_CHECK(c.give(c.tween) == TW_OK);
+
+  // Late: with its time if the work had ended, without it if it had not.
+  constexpr int64_t kFar = 1'000'000 * kMs;
+  TW_CHECK(c.feed(++id) == TW_OK && c.drain(1));
+  TW_CHECK(c.take_hold(TW_REASON_LATE, kFar));
+  check_ticks();
+  TW_CHECK(c.tween.ready_fence == c.release.fence);
+  TW_CHECK(c.tween.ready_value == c.release.value + 1 && c.tween.token == 0);
+  TW_CHECK(c.give(c.tween) == TW_BAD_ARGUMENT);
+  TW_CHECK(wait(host.fence.Get(), host.write(tex.Get(), ++id)));
+  TW_CHECK(c.feed_raw(tex.Get(), id, gate.Get(), 2) == TW_OK);
+  TW_CHECK(c.take_hold(TW_REASON_LATE, kFar));
+  TW_CHECK(c.tween.gpu_ns == 0 && !tw::last_ticks(c.session, ticks));
+  // Unfinished, but its real end can still be waited for.
+  ID3D12Fence* late_fence = c.tween.ready_fence;
+  const uint64_t late_value = c.tween.ready_value;
+  TW_CHECK(late_fence == c.release.fence && late_value == c.release.value + 1);
+  TW_CHECK(late_fence != nullptr && !wait(late_fence, late_value, kBlockedMs));
+  // The holds that have no GPU work have no fence.
+  TW_CHECK(c.feed(++id) == TW_OK);
+  TW_CHECK(c.take_hold(TW_REASON_BUSY));
+  TW_CHECK(c.tween.ready_fence == nullptr && c.tween.ready_value == 0);
+  must(gate->Signal(2), "Signal");
+  TW_CHECK(late_fence != nullptr && wait(late_fence, late_value));
+  TW_CHECK(c.drain());
   TW_CHECK(c.close() == TW_OK);
   TW_CHECK(host.errors() == 0);
 }
@@ -1055,6 +1133,7 @@ constexpr Case kCases[] = {
     {"content_nv12", [] { test_content(TW_FORMAT_NV12); }},
     {"late_fence", test_late_fence},
     {"release_fence", test_release_fence},
+    {"gpu_time", test_gpu_time},
     {"give_back", test_give_back},
     {"busy", test_busy},
     {"late", test_late},
