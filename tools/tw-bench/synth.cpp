@@ -2,11 +2,10 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <functional>
 #include <initializer_list>
 #include <numeric>
-
-#include <windows.h>
+#include <system_error>
+#include <thread>
 
 namespace tw::synth {
 
@@ -434,41 +433,24 @@ void Generator::sample_background(std::int64_t u, std::int64_t v, std::uint8_t* 
   tex_[0].sample(u, v, rgb);
 }
 
-namespace {
-
-// Win32 threads instead of std::thread: <thread> includes the CRT's <process.h>, which the
-// include path of tools/common shadows with its own process.h.
-DWORD WINAPI run_job(LPVOID param) {
-  (*static_cast<std::function<void()>*>(param))();
-  return 0;
-}
-
-}  // namespace
-
 void Generator::render(std::int64_t k, std::uint8_t* rgba, int threads) const {
   const Plan p = plan(k);
   threads = std::clamp(threads, 1, kMaxThreads);
   const int rows = (cfg_.height + threads - 1) / threads;
-  std::vector<std::function<void()>> jobs;
-  jobs.reserve(static_cast<std::size_t>(threads));
-  std::vector<HANDLE> handles;
+  std::vector<std::thread> workers;
+  workers.reserve(static_cast<std::size_t>(threads));
   for (int t = 1; t < threads; ++t) {
     const int y0 = t * rows;
     const int y1 = std::min(cfg_.height, y0 + rows);
     if (y0 >= y1) continue;
-    jobs.emplace_back([this, &p, rgba, y0, y1] { render_rows(p, rgba, y0, y1); });
-    HANDLE h = CreateThread(nullptr, 0, run_job, &jobs.back(), 0, nullptr);
-    if (h != nullptr) {
-      handles.push_back(h);
-    } else {
-      jobs.back()();  // could not start a thread: do the rows here
+    try {
+      workers.emplace_back([this, &p, rgba, y0, y1] { render_rows(p, rgba, y0, y1); });
+    } catch (const std::system_error&) {
+      render_rows(p, rgba, y0, y1);  // could not start a thread: do the rows here
     }
   }
   render_rows(p, rgba, 0, std::min(cfg_.height, rows));
-  for (HANDLE h : handles) {
-    WaitForSingleObject(h, INFINITE);
-    CloseHandle(h);
-  }
+  for (std::thread& w : workers) w.join();
 }
 
 void Generator::render_rows(const Plan& p, std::uint8_t* rgba, int y0, int y1) const {

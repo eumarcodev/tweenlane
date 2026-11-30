@@ -2,7 +2,7 @@
 #include <string>
 #include <vector>
 
-#include "process.h"
+#include "win_process.h"
 #include "synth.h"
 
 int wmain(int argc, wchar_t** argv) {

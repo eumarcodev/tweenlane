@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "decision.h"
-#include "process.h"
+#include "win_process.h"
 #include "sensors.h"
 
 namespace {
@@ -173,8 +173,8 @@ struct Shared {
 };
 
 // Its own thread, so a counter that stops answering is noticed instead of blocking the guard.
-// CreateThread and not std::thread: <thread> includes the runtime's <process.h>, which is hidden
-// by the header of the same name in tools/common.
+// CreateThread and not std::thread on purpose: this thread is never joined or freed, because it
+// may be stuck inside a counter when the guard ends.
 DWORD WINAPI read_sensors(void* parameter) {
   Shared* shared = static_cast<Shared*>(parameter);
   for (;;) {

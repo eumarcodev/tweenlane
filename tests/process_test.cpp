@@ -4,9 +4,9 @@
 #include <vector>
 
 #include "check.h"
-#include "process.h"
+#include "win_process.h"
 
-#include <shellapi.h>  // after windows.h, which process.h includes
+#include <shellapi.h>  // after windows.h, which win_process.h includes
 
 namespace {
 

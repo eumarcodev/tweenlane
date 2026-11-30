@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <string>
 
-#include "process.h"
+#include "win_process.h"
 #include "reader.h"
 #include "reader_sha256.h"
 
