@@ -469,10 +469,12 @@ void test_setup() {
     change(s);
     const tw_status status = open(&s);
     tw_session* none = nullptr;
-    // The public function refuses the same setups, and has no engine for the others.
-    TW_CHECK(tw_open(&s, &none) ==
-             (status == TW_OK || status == TW_NO_MEMORY ? TW_UNSUPPORTED : status));
-    TW_CHECK(none == nullptr);
+    // The public function refuses the same setups. It has an engine for hold and blend only.
+    const tw_status open_status = tw_open(&s, &none);
+    TW_CHECK(open_status ==
+             (status == TW_OK && s.engine > TW_ENGINE_BLEND ? TW_UNSUPPORTED : status));
+    TW_CHECK((none != nullptr) == (open_status == TW_OK));
+    if (none != nullptr) TW_CHECK(tw_close(none) == TW_OK);
     return status;
   };
   TW_CHECK(with([](tw_setup& s) { s.size = 0; }) == TW_BAD_ARGUMENT);

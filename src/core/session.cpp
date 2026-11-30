@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "copy.h"
+#include "engines/factory.h"
 #include "schedule.h"
 
 using Microsoft::WRL::ComPtr;
@@ -412,7 +413,12 @@ tw_status guarded(tw_session* session, F&& call) {
 
 extern "C" tw_status tw_open(const tw_setup* setup, tw_session** session) {
   try {
-    return tw::open_session(setup, nullptr, session);
+    if (session == nullptr) return TW_BAD_ARGUMENT;
+    *session = nullptr;
+    if (const tw_status status = check_setup(setup); status != TW_OK) return status;
+    std::unique_ptr<Engine> engine;
+    if (const tw_status status = tw::make_engine(*setup, engine); status != TW_OK) return status;
+    return tw::open_session(setup, std::move(engine), session);
   } catch (...) {
     return TW_FAILED;
   }
