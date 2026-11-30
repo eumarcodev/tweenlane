@@ -222,6 +222,9 @@ class Runner(unittest.TestCase):
         self.assertEqual([c[c.index("--") + 2] for c in started],
                          ["smoke", "flat_1000", "repeat_rgba8", "lost"])
         self.assertEqual(run_hardware.CASES[0], "smoke")
+        first = run_hardware.CASES.index("pace_30_rgba8")
+        self.assertEqual(run_hardware.CASES[first:first + 4],
+                         ["pace_30_rgba8", "pace_30_nv12", "pace_30_pending_rgba8", "pace_30_pending_nv12"])
         self.assertEqual(run_hardware.CASES[-2:], ["repeat_rgba8", "repeat_nv12"])
 
     def test_lists(self):
@@ -237,6 +240,7 @@ class Runner(unittest.TestCase):
         several = [name for name, n in rows if n and name not in run_hardware.ATTENDED]
         self.assertEqual(several, run_hardware.CASES[-2:])
         counts = dict(rows)
+        self.assertEqual((counts["pace_30_pending_rgba8"], counts["pace_30_pending_nv12"]), ("", ""))
         self.assertEqual((counts["open_close"], counts["smoke"], counts["repeat_nv12"]), ("100", "", "2"))
 
     def test_all_good(self):

@@ -8,8 +8,11 @@
 #include <d3d12.h>
 #include <windows.h>
 
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <thread>
+#include <utility>
 
 namespace tw {
 
@@ -38,6 +41,53 @@ class GateRescue {
 
  private:
   bool fired_ = false;  // written before the join, read after it
+  HANDLE returned_;
+  std::thread thread_;  // last: it uses the others
+};
+
+// Opens the gate of a picture `delay_ms` after returned(), from another thread. It always opens it: after
+// `safety_ms` when nobody calls returned(), and when it goes out of scope, also because of an exception.
+class LateOpen {
+ public:
+  LateOpen(std::function<void()> open, int delay_ms, DWORD safety_ms)
+      : returned_(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
+        thread_([this, open = std::move(open), delay_ms, safety_ms] {
+          if (WaitForSingleObject(returned_, safety_ms) == WAIT_OBJECT_0) {
+            // Not Sleep: it may take a whole tick of the system timer, 15 ms.
+            while (Clock::now() < returned_at_ + std::chrono::milliseconds(delay_ms)) {
+              std::this_thread::yield();
+            }
+            opened_ms_ = std::chrono::duration<double, std::milli>(Clock::now() - returned_at_).count();
+          }
+          open();
+        }) {}
+  ~LateOpen() {
+    if (!thread_.joinable()) return;
+    if (!told_) returned();
+    join();
+  }
+  LateOpen(const LateOpen&) = delete;
+  LateOpen& operator=(const LateOpen&) = delete;
+
+  // tw_feed returned: the gate opens after the delay. Once.
+  void returned() {
+    told_ = true;
+    returned_at_ = Clock::now();
+    SetEvent(returned_);
+  }
+  // Waits until the gate is open. How long after returned() that was; negative: the safety end opened it.
+  // Once.
+  double join() {
+    thread_.join();
+    CloseHandle(returned_);
+    return opened_ms_;
+  }
+
+ private:
+  using Clock = std::chrono::steady_clock;
+  bool told_ = false;
+  Clock::time_point returned_at_;  // written before the event is set, read after it
+  double opened_ms_ = -1;          // written before the join, read after it
   HANDLE returned_;
   std::thread thread_;  // last: it uses the others
 };

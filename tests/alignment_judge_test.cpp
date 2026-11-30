@@ -2,9 +2,11 @@
 
 #include "alignment_judge.h"
 
+#include <atomic>
 #include <cstdio>
 
 #include "check.h"
+#include "gate_rescue.h"
 
 namespace {
 
@@ -200,6 +202,91 @@ void test_pace() {
   TW_CHECK(!judge_pace(few).passes);
 }
 
+void test_pace_pending() {
+  // As in the case: the first ten pictures are ready, the others are not. A cut at 100.
+  std::vector<PacePicture> good(300);
+  for (size_t i = 0; i < good.size(); ++i) {
+    good[i].cut = i == 100;
+    good[i].tween = i != 100 && i != 101;
+    good[i].feed_ms = 1;
+    good[i].ready_ms = 8;
+    good[i].pending = i >= 10;
+  }
+  good[5].feed_ms = 40;  // ready: in none of the numbers of the pending ones
+  good[10].feed_ms = 13;
+  PaceReport r = judge_pace(good);
+  TW_CHECK(r.passes && r.pending == 290 && r.first_pending_ms == 13 && r.pending_p99_ms == 1 &&
+           r.pending_worst_ms == 1);
+  // Of 289 the 99th percentile is the third from the top, and the first one is not among them.
+  for (size_t i = 20; i < 22; ++i) good[i].feed_ms = 6;
+  r = judge_pace(good);
+  TW_CHECK(r.passes && r.pending_worst_ms == 6 && r.pending_p99_ms == 1);
+  good[22].feed_ms = 5;
+  r = judge_pace(good);
+  TW_CHECK(r.passes && r.pending_worst_ms == 6 && r.pending_p99_ms == 5 && r.worst_feed_ms == 1);
+
+  // The first pending picture near the cut: left out of what decides. The second one is not.
+  for (const size_t first : {size_t{100}, size_t{101}, size_t{109}}) {
+    std::vector<PacePicture> p = good;
+    for (size_t i = 0; i < p.size(); ++i) p[i].pending = i >= first;
+    p[first].feed_ms = 13;
+    r = judge_pace(p);
+    TW_CHECK(r.passes && r.first_pending_ms == 13 && r.worst_feed_ms == 1 && r.pending_worst_ms == 1);
+    p[first + 1].feed_ms = 10;
+    TW_CHECK(judge_pace(p).passes);
+    p[first + 1].feed_ms = 10.1;
+    r = judge_pace(p);
+    TW_CHECK(!r.passes && r.worst_feed_ms == 10.1 && r.pending_worst_ms == 10.1);
+    // Nor is one that is ready.
+    p[first].pending = p[first + 1].pending = false;
+    r = judge_pace(p);
+    TW_CHECK(!r.passes && r.worst_feed_ms == 13);
+  }
+  // Only its tw_feed is left out: not its tween, nor its picture, nor when it was ready.
+  std::vector<PacePicture> p = good;
+  p[10].tween = false;
+  TW_CHECK(!judge_pace(p).passes && judge_pace(p).missing == 1);
+  p = good;
+  p[10].clean = false;
+  TW_CHECK(!judge_pace(p).passes && judge_pace(p).dirty == 1);
+  p = good;
+  for (size_t i = 10; i < 13; ++i) p[i].ready_ms = 10.1;
+  TW_CHECK(!judge_pace(p).passes && judge_pace(p).p99_ms == 10.1);
+  // Far from a cut a slow tw_feed is printed, and decides nothing.
+  p = good;
+  p[200].feed_ms = 50;
+  TW_CHECK(judge_pace(p).passes && judge_pace(p).pending_worst_ms == 50);
+  for (PacePicture& x : p) x.pending = false;
+  r = judge_pace(p);
+  TW_CHECK(r.passes && r.pending == 0 && r.first_pending_ms == 0 && r.pending_p99_ms == 0 &&
+           r.pending_worst_ms == 0);
+}
+
+void test_late_open() {
+  std::atomic<int> opened = 0;
+  const auto open = [&] { ++opened; };
+  {
+    tw::LateOpen gate(open, 2, 5000);
+    Sleep(20);
+    TW_CHECK(opened == 0);  // not before returned()
+    gate.returned();
+    TW_CHECK(gate.join() >= 2 && opened == 1);
+  }
+  TW_CHECK(opened == 1);
+  {
+    tw::LateOpen gate(open, 0, 20);  // the safety end
+    TW_CHECK(gate.join() < 0 && opened == 2);
+  }
+  const ULONGLONG start = GetTickCount64();
+  { tw::LateOpen gate(open, 2, 5000); }  // out of scope, as after an exception: not only at the safety end
+  TW_CHECK(opened == 3 && GetTickCount64() - start < 4000);
+  {
+    tw::LateOpen gate(open, 2, 5000);
+    gate.returned();
+  }
+  TW_CHECK(opened == 4);
+}
+
 }  // namespace
 
 int main() {
@@ -209,5 +296,7 @@ int main() {
   test_bar();
   test_scene();
   test_pace();
+  test_pace_pending();
+  test_late_open();
   return TW_CHECK_RESULT();
 }

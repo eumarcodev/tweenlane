@@ -40,7 +40,8 @@ CASES = (["smoke"]
          + ["flat_" + c for c in _COMBINATIONS] + ["flat_1000"]
          + ["motion_" + c for c in _COMBINATIONS] + ["motion_speed_" + s for s in _SPEEDS]
          + ["history_%s_%s" % (f, b) for f in _FORMATS for b in _BREAKS]
-         + ["%s_%s" % (what, f) for what in ("history_4k", "feed_cpu", "pace_30") for f in _FORMATS]
+         + ["%s_%s" % (what, f) for what in ("history_4k", "feed_cpu", "pace_30", "pace_30_pending")
+            for f in _FORMATS]
          # Last: two components in the process. Each one is drained before the other has work.
          + ["repeat_" + f for f in _FORMATS])
 # Several components in a process, work that is cut short, a removed device, or a pace that may not fit.

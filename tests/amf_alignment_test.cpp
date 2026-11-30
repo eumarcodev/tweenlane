@@ -995,7 +995,9 @@ void test_feed_cpu(uint32_t format) {
 
 // At the real pace, with a cut every two seconds. 30 pairs per second decide (see judge_pace); 60 are
 // information only. The textures are ready beforehand, so that nothing else works between pictures.
-void test_pace(uint32_t format, int rate, bool decides) {
+// With `pending` the session sees each one as ready only 2 ms after tw_feed returned, except for the first
+// ten: then the component is warm, and the first pending picture does not pay for its start.
+void test_pace(uint32_t format, int rate, bool decides, bool pending = false) {
   HardwareGpu gpu;
   Shape s;
   s.format = format;
@@ -1012,8 +1014,13 @@ void test_pace(uint32_t format, int rate, bool decides) {
       beat();
     }
   }
+  ComPtr<ID3D12Fence> gate;
+  must(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)), "CreateFence");
   Client c(gpu, s, {}, Wrong::none, 1'000'000'000 / rate);
+  constexpr int kReadyFirst = 10;
   std::vector<PacePicture> all;
+  int holds[TW_REASON_COUNT] = {};
+  double worst_gate_ms = 0;
   const int per_scene = 2 * rate;
   const double start = now_ms() + 20;
   Bytes out;
@@ -1023,13 +1030,27 @@ void test_pace(uint32_t format, int rate, bool decides) {
     const int which = i / per_scene % 2;
     PacePicture p;
     p.cut = i % per_scene == 0;
+    p.pending = pending && i >= kReadyFirst;
+    const uint64_t value = static_cast<uint64_t>(i) + 1;
+    std::optional<tw::LateOpen> late;  // longer than the rescue of feed_texture, which says why
+    if (p.pending) late.emplace([&gate, value] { gate->Signal(value); }, 2, 3000);
     c.feed_texture(textures[which][static_cast<uint64_t>(i) % kPictures].Get(),
-                   p.cut && i > 0 ? kDiscontinuity : 0, nullptr, 0);
+                   p.cut && i > 0 ? kDiscontinuity : 0, p.pending ? gate.Get() : nullptr, value);
+    if (late) {
+      TW_CHECK(gate->GetCompletedValue() < value);  // it was pending
+      late->returned();
+    }
     c.drain();
     p.ready_ms = now_ms() - c.fed_at_ms;
     p.feed_ms = c.feed_ms;
     // Read back only just after a cut: it takes longer than a pair at this size.
     p.tween = c.take(out, i % per_scene <= 3);
+    if (!p.tween) ++holds[c.reason < TW_REASON_COUNT ? c.reason : TW_REASON_NONE];
+    if (late) {
+      const double gate_ms = late->join();
+      TW_CHECK(gate_ms >= 0);  // not by its safety end
+      worst_gate_ms = std::max(worst_gate_ms, gate_ms);
+    }
     if (p.tween && !out.empty()) p.clean = scene_clean(scene_extreme(s.luma(out), which + 1), which + 1);
     if (i > 2) all.push_back(p);  // the first three are holds: see begin()
     beat();
@@ -1039,6 +1060,17 @@ void test_pace(uint32_t format, int rate, bool decides) {
               "%d with the old scene%s\n",
               name_of(s), rate, r.tweens, r.p99_ms, r.worst_feed_ms, r.missing, r.dirty,
               decides ? "" : " (information only)");
+  if (pending) {
+    std::printf("pictures ready 2 ms after tw_feed returned (at most %.2f): %d. tw_feed of the first one "
+                "%.2f ms (left out of what decides); of the others p99 %.2f ms, worst %.2f ms\n",
+                worst_gate_ms, r.pending, r.first_pending_ms, r.pending_p99_ms, r.pending_worst_ms);
+    std::printf("holds, the start included: first %d, discontinuity %d, gap %d, busy %d, late %d, engine %d, "
+                "no reason %d\n",
+                holds[TW_REASON_FIRST], holds[TW_REASON_DISCONTINUITY], holds[TW_REASON_GAP],
+                holds[TW_REASON_BUSY], holds[TW_REASON_LATE], holds[TW_REASON_ENGINE],
+                holds[TW_REASON_NONE]);
+    TW_CHECK(r.pending == 12 * rate - kReadyFirst);
+  }
   TW_CHECK(!decides || r.passes);
   TW_CHECK(r.dirty == 0);
 }
@@ -1151,6 +1183,8 @@ constexpr Case kCases[] = {
     {"feed_cpu_nv12", [] { test_feed_cpu(TW_FORMAT_NV12); }},
     {"pace_30_rgba8", [] { test_pace(TW_FORMAT_RGBA8, 30, true); }},
     {"pace_30_nv12", [] { test_pace(TW_FORMAT_NV12, 30, true); }},
+    {"pace_30_pending_rgba8", [] { test_pace(TW_FORMAT_RGBA8, 30, true, true); }},
+    {"pace_30_pending_nv12", [] { test_pace(TW_FORMAT_NV12, 30, true, true); }},
     {"repeat_rgba8", [] { test_repeat(TW_FORMAT_RGBA8); }, 2},
     {"repeat_nv12", [] { test_repeat(TW_FORMAT_NV12); }, 2},
     // Only with somebody watching: run_hardware.py wants --attended for these.

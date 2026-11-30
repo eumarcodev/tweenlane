@@ -238,28 +238,49 @@ struct PacePicture {
   double feed_ms = 0;    // the call of tw_feed
   double ready_ms = 0;   // from that call to the end of the work of the picture; only with a tween
   bool clean = true;     // no pixel of the old scene
+  bool pending = false;  // not ready when tw_feed returned
 };
 struct PaceReport {
   int tweens = 0;
   int missing = 0;  // holds that are neither the cut nor the pair after it
   int dirty = 0;
   double p99_ms = 0;
-  double worst_feed_ms = 0;  // from a cut until 10 pictures after it
+  double worst_feed_ms = 0;  // from a cut until 10 pictures after it, without the first pending picture
+  // tw_feed of the pending pictures. The first one is apart: it may pay for something once.
+  int pending = 0;
+  double first_pending_ms = 0;
+  double pending_p99_ms = 0;
+  double pending_worst_ms = 0;
   bool passes = false;
 };
 constexpr double kPaceLimitMs = 10;
 constexpr int kAfterCut = 10;
 constexpr int kEnoughTweens = 100;  // below this there is no 99th percentile
 
+// Nearest rank, as in bench_stats.h. 0 for nothing.
+inline double p99(std::vector<double> values) {
+  if (values.empty()) return 0;
+  std::sort(values.begin(), values.end());
+  return values[(values.size() * 99 + 99) / 100 - 1];
+}
+
 inline PaceReport judge_pace(const std::vector<PacePicture>& pictures) {
   PaceReport r;
-  std::vector<double> ready;
+  std::vector<double> ready, pending;
   int since_cut = kAfterCut + 1;
   int cuts = 0;
   for (const PacePicture& p : pictures) {
     since_cut = p.cut ? 0 : since_cut + 1;
     cuts += p.cut ? 1 : 0;
-    if (since_cut <= kAfterCut) r.worst_feed_ms = std::max(r.worst_feed_ms, p.feed_ms);
+    const bool first_pending = p.pending && r.pending == 0;
+    if (p.pending) ++r.pending;
+    if (first_pending) {
+      r.first_pending_ms = p.feed_ms;
+    } else if (p.pending) {
+      pending.push_back(p.feed_ms);
+      r.pending_worst_ms = std::max(r.pending_worst_ms, p.feed_ms);
+    }
+    if (since_cut <= kAfterCut && !first_pending) r.worst_feed_ms = std::max(r.worst_feed_ms, p.feed_ms);
     if (!p.clean) ++r.dirty;
     if (p.tween) {
       ready.push_back(p.ready_ms);
@@ -268,9 +289,8 @@ inline PaceReport judge_pace(const std::vector<PacePicture>& pictures) {
     }
   }
   r.tweens = static_cast<int>(ready.size());
-  if (ready.empty()) return r;
-  std::sort(ready.begin(), ready.end());
-  r.p99_ms = ready[(ready.size() * 99 + 99) / 100 - 1];  // nearest rank, as in bench_stats.h
+  r.p99_ms = p99(ready);
+  r.pending_p99_ms = p99(pending);
   r.passes = r.tweens >= kEnoughTweens && cuts > 0 && r.missing == 0 && r.dirty == 0 &&
              r.p99_ms <= kPaceLimitMs && r.worst_feed_ms <= kPaceLimitMs;
   return r;
