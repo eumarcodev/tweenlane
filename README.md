@@ -219,6 +219,13 @@ targets, not measurements.
 - **Hardware runs that did not start (30 November 2026):** the orchestrator built a case list with a Windows
   line ending stuck to a name, and the first fix did not work. The runner refused both batches before
   anything started. A test was also called without its required argument.
+- **A clue that proved nothing (30 November 2026):** the orchestrator told the author that the marker, exactly half
+  way at 6 pixels, meant that only the texture was misplaced. The marker moves by 8 pixels whatever the
+  scene does, so it is no control. It also gave the estimator a 30 % chance of being at fault, and a test
+  with no GPU cleared it. The survey below settled it.
+- **A limit of FRC that was measured, not solved (30 November 2026):** displacements of 5, 6 and 7 pixels come out
+  with the middle 1 pixel off, in the same direction, in all the textures of a survey of 65 cases, in both
+  profiles and in 1080p (hard-edged blocks at 6 pixels are at the 0.5 limit). 1 to 4 and 8 to 14 pixels are exact.
 - **Two hardware cases that failed, and are still open (30 November 2026):** with a displacement of 6 pixels,
   to either side, 8 of 8 outputs were 1.00 pixel off the middle, against the 0.5 allowed. Speeds of 2, 3,
   4, 10, 16 and 32 pixels passed. The criterion was not loosened.
