@@ -23,10 +23,33 @@ endif()
 target_compile_definitions(tweenlane_warnings INTERFACE
   WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 
+# The shaders are compiled with dxc from the Windows SDK at build time; nothing is compiled at run
+# time and no DXIL is kept in Git.
+file(GLOB sdk_bins "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/bin/10.*/x64")
+list(SORT sdk_bins COMPARE NATURAL ORDER DESCENDING)
+find_program(TWEENLANE_DXC NAMES dxc HINTS ${sdk_bins})
+if(NOT TWEENLANE_DXC)
+  message(FATAL_ERROR
+    "dxc.exe was not found. It comes with the Windows 10/11 SDK (bin/<version>/x64). "
+    "Install the SDK, or pass -DTWEENLANE_DXC=<path to dxc.exe>.")
+endif()
+set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+set(blend_header "${shader_dir}/blend_cs.h")
+add_custom_command(
+  OUTPUT "${blend_header}"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${shader_dir}"
+  COMMAND "${TWEENLANE_DXC}" -nologo -T cs_6_0 -E main -O3 -WX -Vn tw_blend_cs
+          -Fh "${blend_header}" "${CMAKE_CURRENT_SOURCE_DIR}/src/engines/shaders/blend.hlsl"
+  DEPENDS src/engines/shaders/blend.hlsl
+  COMMENT "dxc blend.hlsl"
+  VERBATIM)
+
 add_library(tweenlane STATIC
-  src/core/version.cpp src/core/schedule.cpp src/core/session.cpp)
+  src/core/version.cpp src/core/schedule.cpp src/core/session.cpp
+  src/engines/factory.cpp src/engines/hold.cpp src/engines/blend.cpp "${blend_header}")
 target_include_directories(tweenlane PUBLIC include)
-target_link_libraries(tweenlane PRIVATE tweenlane_warnings dxgi)
+target_include_directories(tweenlane PRIVATE src "${shader_dir}")
+target_link_libraries(tweenlane PRIVATE tweenlane_warnings dxgi d3d12)
 
 add_subdirectory(tools/common)
 

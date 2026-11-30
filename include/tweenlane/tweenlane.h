@@ -132,8 +132,10 @@ typedef struct tw_stats {
 /* The version of the library that was built, as "major.minor.patch". The string is static. */
 const char* tw_version(void);
 
-/* No public engine exists yet: with valid arguments the answer is TW_UNSUPPORTED. The session
- * takes at most 1.0 GB, and at most 90 % of what is left of the DXGI budget. */
+/* Only TW_ENGINE_HOLD and TW_ENGINE_BLEND exist so far: the other engines answer TW_UNSUPPORTED.
+ * Blend needs typed UAV stores in R8G8B8A8_UINT (RGBA8), or R8_UINT and R8G8_UINT (NV12), and
+ * answers TW_UNSUPPORTED when the device has none. The session takes at most 1.0 GB, and at
+ * most 90 % of what is left of the DXGI budget. */
 tw_status tw_open(const tw_setup* setup, tw_session** session);
 
 /* Copies the picture into the session after the GPU waited on its fence. The host may use the
