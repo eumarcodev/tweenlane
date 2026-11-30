@@ -25,4 +25,4 @@ Product names are trademarks of their respective owners.
 
 ## License
 
-Not chosen yet.
+[MIT](LICENSE).
