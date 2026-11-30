@@ -46,10 +46,14 @@ add_custom_command(
 
 add_library(tweenlane STATIC
   src/core/version.cpp src/core/schedule.cpp src/core/session.cpp
-  src/engines/factory.cpp src/engines/hold.cpp src/engines/blend.cpp "${blend_header}")
+  src/engines/factory.cpp src/engines/hold.cpp src/engines/blend.cpp
+  src/engines/amf.cpp src/engines/frc.cpp src/engines/frc_trace.cpp "${blend_header}")
 target_include_directories(tweenlane PUBLIC include)
 target_include_directories(tweenlane PRIVATE src "${shader_dir}")
-target_link_libraries(tweenlane PRIVATE tweenlane_warnings dxgi d3d12)
+# Third-party headers: system ones, so their warnings are not ours. They use ole32 (AMFVariant). The
+# AMF runtime itself is never linked.
+target_include_directories(tweenlane SYSTEM PRIVATE third_party/amf/amf/public/include)
+target_link_libraries(tweenlane PRIVATE tweenlane_warnings dxgi d3d12 ole32)
 
 add_subdirectory(tools/common)
 

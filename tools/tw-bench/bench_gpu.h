@@ -17,6 +17,8 @@
 
 #include "bench_json.h"
 #include "core/engine.h"
+#include "engines/amf.h"
+#include "gpu_gate.h"
 #include "tweenlane/tweenlane.h"
 
 namespace tw::bench {
@@ -28,9 +30,10 @@ enum ExitCode : int {
   kExitFailed = 1,
   kExitUsage = 2,
   kExitInput = 3,  // the clip cannot be read, or is damaged
-  // Distinct from the codes of tw-guard (240 to 242).
+  // Distinct from the codes of tw-guard (240 to 243).
   kExitOverBudget = 20,  // the process went above 90 % of its DXGI budget
   kExitDeviceLost = 21,
+  // 23 is tw::kExitGpuNotAllowed.
   kExitHang = 22,  // no progress for 30 s
 };
 
@@ -55,7 +58,11 @@ int64_t qpc_ns(int64_t ticks);    // a duration, or a time, in ticks
 void wait_fence(ID3D12Device* device, ID3D12Fence* fence, uint64_t value,
                 const std::function<void()>& beat = {});
 
-// The device of the fastest hardware adapter, or of WARP. Also owns the queue for uploads.
+// Throws ExitError(kExitGpuNotAllowed) unless the environment allows a real GPU (gpu_gate.h).
+void require_gpu_allowed();
+
+// The device of the fastest hardware adapter, or of WARP. The former is refused unless the environment
+// allows it. Also owns the queue for uploads.
 class Gpu {
  public:
   explicit Gpu(bool warp);
@@ -70,6 +77,7 @@ class Gpu {
   // the other. The texture is in COMMON before and after.
   void upload(ID3D12Resource* texture, const uint8_t* packed);
   void download(ID3D12Resource* texture, uint8_t* packed);
+  std::function<void()> beat;  // called while they wait, like that of wait_fence
 
   ComPtr<IDXGIAdapter3> adapter;
   ComPtr<ID3D12Device> device;
@@ -100,11 +108,18 @@ const char* reason_name(uint32_t reason);
 // What both kinds of run share.
 struct RunOptions {
   tw_engine engine = TW_ENGINE_HOLD;
+  tw::AmfOptions amf;  // only with TW_ENGINE_AMF
   bool warp = false;
   std::wstring guard_log;         // only its name goes into the result
   uint64_t test_budget = 0;       // tests only: replaces the DXGI budget, in bytes
   uint64_t test_remove_at = 0;    // tests only, on WARP: removes the device at this picture
 };
+
+// tw_open, with the engine and the engine options of the run.
+void open_session(const tw_setup& setup, const RunOptions& options, tw_session** session);
+
+// engine_options. Call it after open_session: the version of the AMF runtime is in it.
+void write_engine_options(Json& json, const RunOptions& options);
 
 const char* git_commit();  // of the sources this program was built from
 

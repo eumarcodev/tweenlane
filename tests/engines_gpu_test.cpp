@@ -22,6 +22,7 @@
 #include "check.h"
 #include "engines/blend.h"
 #include "tweenlane/tweenlane.h"
+#include "gpu_gate.h"
 #include "win_process.h"
 
 using Microsoft::WRL::ComPtr;
@@ -206,6 +207,7 @@ class Host {
     }
     ComPtr<IDXGIFactory6> factory;
     must(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
+    if (g_hardware && !tw::gpu_allowed()) throw std::runtime_error("no GPU allowed");
     if (g_hardware) {
       must(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
                                                IID_PPV_ARGS(&adapter)),
@@ -608,6 +610,7 @@ void test_open() {
       TW_CHECK(tw_close(session) == TW_OK);
     }
     for (const uint32_t engine : {TW_ENGINE_AMF, TW_ENGINE_FLOW, TW_ENGINE_NEURAL}) {
+      if (engine == TW_ENGINE_AMF && g_hardware) continue;  // amf_alignment_test
       s.engine = engine;
       tw_session* session = reinterpret_cast<tw_session*>(1);
       TW_CHECK(tw_open(&s, &session) == TW_UNSUPPORTED);
@@ -816,6 +819,7 @@ int main(int argc, char** argv) {
     std::fputs("usage: engines_gpu_test <case> [--adapter hardware]\n", stderr);
     return 2;
   }
+  if (g_hardware && !tw::gpu_allowed()) return tw::kExitGpuNotAllowed;
   const tw::Handle thread(CreateThread(nullptr, 0, watchdog, nullptr, 0, nullptr));
   for (const Case& c : kCases) {
     if (c.name != name) continue;

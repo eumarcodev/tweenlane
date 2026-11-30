@@ -20,7 +20,9 @@ extern "C" {
  *  - Every time is in nanoseconds of one clock chosen by the host. The library reads no clock to
  *    decide about pictures.
  *  - No call waits for the GPU on the CPU, except tw_close.
- *  - When the device is removed, every call returns TW_DEVICE_LOST from then on. tw_close works.
+ *  - When the device is removed, every call returns TW_DEVICE_LOST from then on. tw_close works. With
+ *    TW_ENGINE_AMF it leaks what the engine had, with a reference to the device: the host may then not
+ *    be able to create the device again in this process.
  */
 
 typedef struct ID3D12Device ID3D12Device;
@@ -118,7 +120,7 @@ typedef struct tw_tween {
   uint64_t token; /* only with TW_OK; identifies the output in tw_give_back */
   /* GPU time of the engine's work for this pair, by timestamps on the queue of the session. The
    * copy of the picture is not in it. 0 when not available: a hold, except a late one whose work
-   * had already ended. */
+   * had already ended. Always 0 with TW_ENGINE_AMF, which works on a queue of its own. */
   uint64_t gpu_ns;
 } tw_tween;
 
@@ -138,7 +140,10 @@ typedef struct tw_stats {
 /* The version of the library that was built, as "major.minor.patch". The string is static. */
 const char* tw_version(void);
 
-/* Only TW_ENGINE_HOLD and TW_ENGINE_BLEND exist so far: the other engines answer TW_UNSUPPORTED.
+/* TW_ENGINE_HOLD, _BLEND and _AMF exist so far: the other engines answer TW_UNSUPPORTED. AMF is the
+ * frame rate conversion of the AMD runtime that comes with the driver. It answers TW_UNSUPPORTED
+ * when the adapter is not AMD's, and when the runtime is missing or too old. After the
+ * first picture, a discontinuity, a gap or a busy skip, at least one more pair is held with it (ENGINE).
  * Blend needs typed UAV stores in R8G8B8A8_UINT (RGBA8), or R8_UINT and R8G8_UINT (NV12), and
  * answers TW_UNSUPPORTED when the device has none. The session takes at most 1.0 GB, and at
  * most 90 % of what is left of the DXGI budget. */

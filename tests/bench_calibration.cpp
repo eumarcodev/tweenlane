@@ -115,6 +115,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 6 && !hardware) {
       throw ExitError(kExitUsage, "STEPS RATE SECONDS WARMUP OUT [--adapter hardware]");
     }
+    if (hardware) tw::bench::require_gpu_allowed();
     const std::wstring_view rate = argv[2];
     TimingOptions o;
     o.width = hardware ? 1920 : 320;
@@ -128,6 +129,7 @@ int wmain(int argc, wchar_t** argv) {
     o.engine_factory = [steps](const tw_setup& s, ID3D12Device* device) {
       return std::make_unique<WorkEngine>(device, steps, s.width, s.height);
     };
+    if (o.seconds <= 0 || steps == 0) throw ExitError(kExitUsage, "a number is not valid");
     TimingResult result;
     write_file(argv[5], run_timing(o, result));
   } catch (const ExitError& e) {

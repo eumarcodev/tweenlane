@@ -159,6 +159,26 @@ Decisions:
 - **Two fences per picture:** the host's says when the picture is ready, the library's says when the
   host may reuse its texture (the picture was copied into the ring).
 - **One pair in flight.** A longer queue only adds latency.
+- **External engines** (FRC) submit their work to a queue of their own. The session gives them A, B, a
+  fence, and whether A ends their history; they answer with a texture and fences. The queue of the
+  session waits for those, copies the texture to the output and signals the value of the pair. Nothing
+  waits on the CPU. Their GPU time is not available.
+- **FRC keeps a history** of the pictures it took. The engine submits one picture per pair, its B, and
+  only when the GPU has ended the one before: two FRC inputs never wait for the GPU together. There is no
+  warm-up and no reset at a cut. The first two pairs of a component, and the first pair after a cut, a
+  gap or a busy skip, are holds: the output would be a copy of A, or mix both sides, and is thrown away.
+  After EOF, or when no input is free, the component is initialized again, when the GPU is idle and at
+  most three times in a session.
+- **FRC never reads a texture of the session or of the host:** B is copied first into one of four
+  textures of the engine. AMD does not document when FRC is done with an input. **Assumed:** after its
+  own fence value, read again after each submit, after the output of a later submit, and when the
+  component has no reference to its surface. What cannot be shown to be free is leaked, never freed. The
+  public header does not say when FRC writes a fence value: they are read after both calls, and again
+  before anything is submitted, reused or freed. If the value of an output came later than that, the
+  session could copy it before it is complete: a limit, seen with the fake component.
+- **After a removed device** nothing of FRC is called: the component and its objects are leaked. They keep
+  a reference to the device, so the host may then not be able to create it again in the process. To be
+  revisited after the case `lost` was watched by a person. The AMF runtime is never unloaded.
 - **Repeated content** (30 fps inside 60) is found and dropped before pairs are formed. Pairs with
   an interval above 1.5x the normal one generate nothing.
 - **The Vulkan engine (RIFE)** uses shared memory and fences; the cost of that bridge is
@@ -264,6 +284,23 @@ Every candidate passes the license gate of section 4 first.
 | Process ceiling (Job Object) | 6 GB | allocations fail; the watchdog then ends the tree |
 | Hang | – | 5 s without a heartbeat (optional); device removed (TDR) is detected by `tw-bench` |
 
+**The watchdog protects memory, not the GPU.** Work that hangs the GPU, or uses a resource that was
+freed, resets the driver under every program of the PC before any limit of the table is reached, and the
+watchdog cannot end a process that is stuck in the driver: it then says `kill_failed` and ends with 243.
+So, for anything on a hardware GPU:
+
+- one case per process, with nothing else running that matters, and with its author at the PC;
+- one FRC component per process. The cases with several, those that cut work short and the one that
+  removes the device run only with `--attended`; `repeat_*` keeps two, drained each, and runs last;
+- the test beats between its own steps and while it waits for the GPU, never inside a call into AMF, and
+  `--hang` is 20 s there: above the 10 s after which a wait is given up;
+- the tests and tools refuse a hardware adapter unless `TWEENLANE_ALLOW_GPU` is exactly `1`, and no
+  script sets it;
+- the series stops at the **first** exit code that is not 0, of any kind. Before the first case and after
+  each one the event log (System: Display, amdkmdag, WHEA; Application: 1000 and 1002 with a module of
+  AMD or DXGI) and the free video memory of the PC are read. An event, more than 1 GB that became free,
+  or a reading that fails stops it as well (`tests/run_hardware.py`, `tools/tw-bench/series.py`).
+
 The watchdog (`tools/tw-guard`) is a separate process that reads every 100 ms, ends the whole process tree and records
 why. It checks the start minimums before every run, so phase 0 is not repeated. The job limit makes
 allocations fail, and the watchdog then ends the tree. Hang detection is by heartbeat and is
@@ -335,7 +372,7 @@ After each phase: evidence in `docs/evidence/`, and a stop for the author's deci
 | 1.4 | FFmpeg pipe reader and even/odd split | `tools/tw-bench/reader.*` | peak ≤ 8 frames in RAM; exact count |
 | 1.5 | Core: API, ring, fences, deadline | `include/`, `src/core/` | order, repeat, time jump and discontinuity tests |
 | 1.6 | `hold` and `blend` engines | `src/engines/` | `blend` matches the CPU result (error ≤ 1 level in 8 bits) |
-| 1.7 | FRC engine: D3D12 context and engine, `ONLY_INTERPOLATED`, SUPER, future frame **off**, indicator **off**, explicit fallback; driver runtime loaded dynamically | `src/engines/amf/` | see 1.8 |
+| 1.7 | FRC engine: D3D12 context and engine, `ONLY_INTERPOLATED`, SUPER, future frame **off**, indicator **off**, explicit fallback; driver runtime loaded dynamically | `src/engines/amf.*`, `third_party/amf/` | see 1.8 |
 | 1.8 | **Marked frames test:** luma = 40 + 8·n, frame by frame | `tests/amf_alignment_test.cpp` | output between n and n+1, at most 1 pair late, D3D12 memory type in 100 % of 1,000 outputs |
 | 1.9 | Timing: CPU, timestamps, feed to fence, VRAM, GPU use | `tools/tw-bench/timing.*` | work of known cost measured with error ≤ 5 % |
 | 1.10 | Metrics and JSON + Markdown report | `tools/metrics/` | instrument checks of 6.3 pass |

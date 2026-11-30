@@ -190,7 +190,7 @@ class QualityRun {
     setup.device = device();
     setup.interval_ns = time_of(1);
     setup.delay_ns = 1'000'000'000;
-    must(tw_open(&setup, &session_), "tw_open", device());
+    open_session(setup, o_, &session_);
     input_ = gpu_.make_texture(info_.width, info_.height, TW_FORMAT_RGBA8);
   }
 
@@ -262,7 +262,7 @@ class QualityRun {
   std::string report(const std::string& sha) const {
     Json j;
     j.open().field("schema", 1).field("kind", "quality").field("engine", engine_name(o_.engine));
-    j.key("engine_options").open().close();
+    write_engine_options(j, o_);
     j.field("width", info_.width).field("height", info_.height);
     j.key("source_fps").open().field("num", fps_num_).field("den", fps_den_).close();
     j.key("clip").open().field("name", file_name(o_.clip)).field("sha256", sha).close();

@@ -22,6 +22,7 @@ using tw::Handle;
 constexpr int kExitRefused = 240;
 constexpr int kExitAborted = 241;
 constexpr int kExitInternal = 242;
+constexpr int kExitKillFailed = 243;  // the GPU is probably hung: start nothing else
 
 constexpr DWORD kPeriodMs = 100;
 constexpr uint64_t kKillTimeoutMs = 10000;
@@ -40,14 +41,17 @@ constexpr char kUsage[] =
     "                        environment variable TW_GUARD_HEARTBEAT\n"
     "  --hang MS             longest time without a heartbeat (5000); implies --heartbeat\n"
     "  --no-vram             do not watch VRAM\n"
+    "  --test-unkillable MS  tests only: pretend that nothing ends the tree, and give up after MS\n"
     "  --sensor-file FILE    tests only: read \"committed ram vram\" in MB from FILE\n"
-    "exit code: the program's own, 240 refused to start, 241 aborted, 242 internal error.\n"
+    "exit code: the program's own, 240 refused to start, 241 aborted, 242 internal error,\n"
+    "  243 the process tree could not be ended (the log then says kill_failed).\n"
     "The log says which one it was.\n";
 
 struct Options {
   Limits limits;
   std::wstring log;
   std::wstring sensor_file;
+  uint64_t unkillable_ms = 0;
   std::wstring program;
   std::vector<std::wstring> args;
 };
@@ -98,6 +102,8 @@ bool parse_options(int argc, wchar_t** argv, Options& out) {
       out.log = argv[i];
     } else if (name == L"--sensor-file") {
       out.sensor_file = argv[i];
+    } else if (name == L"--test-unkillable") {
+      if (!parse_number(argv[i], out.unkillable_ms) || out.unkillable_ms == 0) return false;
     } else if (name == L"--hang") {
       if (!parse_number(argv[i], limits.hang_ms) || limits.hang_ms == 0) return false;
       limits.watch_heartbeat = true;
@@ -140,7 +146,7 @@ std::string start_line(const Options& options, const Reading& first) {
 
 // What the last line of the log says.
 struct Outcome {
-  const char* result = "error";  // "exited", "refused", "aborted" or "error"
+  const char* result = "error";  // "exited", "refused", "aborted", "kill_failed" or "error"
   std::string reason = "none";
   int exit_code = kExitInternal;
   std::optional<uint64_t> child_exit;
@@ -279,11 +285,12 @@ std::optional<DWORD> active_processes(HANDLE job) {
   return info.ActiveProcesses;
 }
 
-// Ends the whole tree and waits until nobody is left.
-bool kill_tree(HANDLE job, HANDLE process) {
+// Ends the whole tree and waits until nobody is left. Not 0: a test wants to see it fail.
+bool kill_tree(HANDLE job, HANDLE process, uint64_t unkillable_ms) {
   const uint64_t start = GetTickCount64();
-  TerminateJobObject(job, kExitAborted);
-  while (GetTickCount64() - start < kKillTimeoutMs) {
+  const uint64_t timeout = unkillable_ms != 0 ? unkillable_ms : kKillTimeoutMs;
+  if (unkillable_ms == 0) TerminateJobObject(job, kExitAborted);
+  while (GetTickCount64() - start < timeout) {
     if (active_processes(job) == 0u && WaitForSingleObject(process, 0) == WAIT_OBJECT_0) {
       return true;
     }
@@ -375,7 +382,7 @@ Outcome run(const Options& options, Sensors* sensors, const Reading& first) {
   const bool stopping = failure != nullptr || reason != Reason::none;
   bool tree_ended = true;
   if (stopping) {
-    tree_ended = kill_tree(job.get(), process.get());
+    tree_ended = kill_tree(job.get(), process.get(), options.unkillable_ms);
     out.abort_ms = GetTickCount64() - decided;
   }
   {
@@ -389,8 +396,9 @@ Outcome run(const Options& options, Sensors* sensors, const Reading& first) {
   }
 
   if (!tree_ended) {
-    out.reason = "the process tree did not end, after: ";
-    out.reason += failure != nullptr ? failure : reason_name(reason);
+    out.result = "kill_failed";
+    out.reason = failure != nullptr ? failure : reason_name(reason);
+    out.exit_code = kExitKillFailed;
   } else if (failure != nullptr) {
     out.reason = std::string(failure) + " (error " + std::to_string(last_error) + ")";
   } else if (reason != Reason::none) {

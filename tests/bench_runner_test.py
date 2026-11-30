@@ -198,9 +198,11 @@ def test_errors():
     for bad in ({"engine": "magic"}, {"format": "rgb"}, {"rate": "45"}, {"seconds": "0"},
                 {"seconds": "x"}, {"width": "0"}, {"width": None}, {"rate": None},
                 {"format": "nv12", "width": "65"}, {"engine": None}, {"wrong": "1"},
-                {"adapter": "x"}, {"adapter": "hardware", "test_remove_device": "3"}):
+                {"adapter": "x"}, {"adapter": "hardware", "test_remove_device": "3"},
+                {"amf_profile": "low"}, {"amf_fallback": "1"}):
         expect(run(**bad)[0] == 2, "usage: %s" % bad)
-    expect(run(engine="amf")[0] == 1, "an engine that does not exist yet")
+    expect(run(engine="flow")[0] == 1, "an engine that does not exist yet")
+    expect(run(engine="amf")[0] == 1, "the AMF engine on WARP")
     expect(not os.path.exists(path("e.json")), "no result after a failure")
     code, text = run(test_budget_mb="1")
     expect(code == 20 and "DXGI budget" in text, "over budget: %d %s" % (code, text))
@@ -325,7 +327,7 @@ def test_series():
     expect(series.summarize([None]) is None, "no samples")
     expect(series.check(0, None, "")[0] is None, "no log")
 
-    # The whole thing with the real guard and bench. The second case always fails.
+    # The whole thing with the real guard and bench. The second case always fails, and ends the series.
     args = ["--engine", "hold", "--format", "rgba8", "--width", "64", "--height", "64", "--rate",
             "30", "--seconds", "0.5", "--adapter", "warp"]
     cold = list(args)
@@ -354,16 +356,24 @@ def test_series():
         code = series.main(main_args)
         expect(code == 1, "a series with an invalid run does not end well")
         s = load("series/summary.json")
-        expect(s["order"] == ["good.1", "lost.1", "good.2", "lost.2"], "alternated")
-        expect(s["complete"] and s["kind"] == "timing_series", "complete")
+        expect(s["order"] == ["good.1", "lost.1"], "stopped at the first failure")
+        expect(not s["complete"] and s["kind"] == "timing_series", "not complete")
         good, lost = s["cases"]
-        expect(len(good["runs"]) == 2 and not good["invalid"], "good")
-        expect([i["run"] for i in lost["invalid"]] == [1, 2] and not lost["runs"], "lost")
+        expect(len(good["runs"]) == 1 and not good["invalid"], "good")
+        expect([i["run"] for i in lost["invalid"]] == [1] and not lost["runs"], "lost")
         r = load("series/lost.1.json")
         expect(r["valid"] is False and r["reason"] == "exit code 21" and r["rate"] == 30, "stub")
         expect(series.run_one(os.path.abspath(BENCH), os.path.abspath(guard),
                               {"name": "cold", "args": cold}, 1, out)[0] is None, "no warm-up")
         expect(lost["pooled"] is None and lost["invalid"][0]["reason"] == "exit code 21", "why")
+
+        with open(path("cases.json"), "w", encoding="utf-8") as f:
+            json.dump([cases[0], dict(cases[0], name="other")], f)
+        expect(series.main(main_args) == 0, "good")
+        s = load("series/summary.json")
+        expect(s["order"] == ["good.1", "other.1", "good.2", "other.2"], "alternated")
+        good = s["cases"][0]
+        expect(s["complete"] and len(good["runs"]) == 2 and not good["invalid"], "complete")
         pooled = good["pooled"]
         raw = []
         for run in good["runs"]:
@@ -381,7 +391,7 @@ def test_series():
             f.write("100 100 100")
         expect(series.main(main_args) == 1, "refused")
         good = load("series/summary.json")["cases"][0]
-        expect(not good["runs"] and len(good["invalid"]) == 2, "refused runs are invalid")
+        expect(not good["runs"] and len(good["invalid"]) == 1, "refused runs are invalid")
         expect(good["invalid"][0]["reason"].startswith("guard: refused"), "and say why")
         r = load("series/good.1.json")
         expect(r["valid"] is False and r["reason"].startswith("guard: refused"), "written")

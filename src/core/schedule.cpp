@@ -116,7 +116,9 @@ Schedule::Accepted Schedule::accept(int64_t time, uint64_t id, bool discontinuit
     out.pair = true;
     out.output = result.output;
     out.a_slot = a_slot_ = last_slot_;
+    out.contiguous = contiguous_;
   } else {
+    contiguous_ = false;
     ++stats_.holds[result.reason];
   }
   ++count_;
@@ -136,6 +138,7 @@ uint64_t Schedule::start_pair() {
   slot_use_[last_slot_] = pair_value_;
   newest().value = pair_value_;
   ++stats_.pairs;
+  contiguous_ = true;
   return pair_value_;
 }
 
@@ -145,6 +148,15 @@ void Schedule::engine_hold() {
   result.output = -1;
   result.reason = TW_REASON_ENGINE;
   ++stats_.holds[TW_REASON_ENGINE];
+  contiguous_ = true;
+}
+
+uint64_t Schedule::engine_hold_submitted() {
+  engine_hold();
+  pair_value_ = ++last_value_;
+  slot_use_[a_slot_] = pair_value_;
+  slot_use_[last_slot_] = pair_value_;
+  return pair_value_;
 }
 
 tw_status Schedule::take(int64_t now, uint64_t completed, Result& out) {

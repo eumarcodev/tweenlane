@@ -18,6 +18,7 @@
 #include "check.h"
 #include "core/copy.h"
 #include "core/session.h"
+#include "gpu_gate.h"
 #include "win_process.h"
 
 using Microsoft::WRL::ComPtr;
@@ -105,6 +106,7 @@ class Host {
     }
     ComPtr<IDXGIFactory6> factory;
     must(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
+    if (g_hardware && !tw::gpu_allowed()) throw std::runtime_error("no GPU allowed");
     if (g_hardware) {
       must(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
                                                IID_PPV_ARGS(&adapter)),
@@ -344,6 +346,120 @@ class CopyEngine : public tw::Engine {
   Control& control_;
 };
 
+// An external engine, in the way FRC works: one texture for all its results, a queue of its own, and
+// pictures left in another state. `gate` delays the result; `late` delays a second read of B.
+struct ExternalControl {
+  ComPtr<ID3D12Fence> gate, late;  // null: none
+  uint64_t gate_value = 0, late_value = 0;
+  bool copy_b = true;
+  bool hold = false;     // with work that reads the pictures, but without a result
+  bool refuse = false;   // hold, and nothing submitted
+  bool fail = false;     // after the work was submitted
+  bool fail_early = false;
+  bool throws = false;
+  int alive = 0;
+  std::string calls;  // of process(): c contiguous, x not
+  ComPtr<ID3D12Resource> second;  // what the second read got
+};
+
+class ExternalTestEngine : public tw::ExternalEngine {
+ public:
+  ExternalTestEngine(Host& host, ExternalControl& control) : device_(host.device), c_(control) {
+    D3D12_COMMAND_QUEUE_DESC desc = {};
+    desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    must(device_->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue_)), "CreateCommandQueue");
+    for (ComPtr<ID3D12Fence>& f : fences_) f = host.make_fence();
+    ++c_.alive;
+  }
+  ~ExternalTestEngine() override { --c_.alive; }
+
+  bool process(const tw::ExternalPair& pair, tw::ExternalResult& result) override {
+    c_.calls += pair.contiguous ? 'c' : 'x';
+    if (c_.fail_early) return false;
+    if (c_.refuse) return true;
+    if (result_ == nullptr) {
+      D3D12_RESOURCE_DESC desc = pair.a->GetDesc();
+      D3D12_HEAP_PROPERTIES heap = {};
+      heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+      const auto make = [&](D3D12_RESOURCE_STATES state, ComPtr<ID3D12Resource>& out) {
+        must(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
+                                              IID_PPV_ARGS(out.GetAddressOf())),
+             "CreateCommittedResource");
+      };
+      make(kRead, result_);
+      make(D3D12_RESOURCE_STATE_COMMON, c_.second);
+    }
+    must(queue_->Wait(pair.fence, pair.value), "Wait");
+    if (c_.gate != nullptr) must(queue_->Wait(c_.gate.Get(), c_.gate_value), "Wait");
+    ++value_;
+    // Both pictures are left in kRead.
+    run([&](ID3D12GraphicsCommandList* list) {
+      D3D12_RESOURCE_BARRIER to[] = {
+          barrier(pair.a, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
+          barrier(pair.b, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
+          barrier(result_.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST)};
+      list->ResourceBarrier(3, to);
+      tw::record_copy(list, result_.Get(), c_.copy_b ? pair.b : pair.a);
+      D3D12_RESOURCE_BARRIER back[] = {
+          barrier(pair.a, D3D12_RESOURCE_STATE_COPY_SOURCE, kRead),
+          barrier(result_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead)};
+      list->ResourceBarrier(2, back);
+    });
+    must(queue_->Signal(fences_[0].Get(), value_), "Signal");
+    if (c_.late != nullptr) must(queue_->Wait(c_.late.Get(), c_.late_value), "Wait");
+    run([&](ID3D12GraphicsCommandList* list) {
+      D3D12_RESOURCE_BARRIER to =
+          barrier(c_.second.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+      list->ResourceBarrier(1, &to);
+      tw::record_copy(list, c_.second.Get(), pair.b);
+      D3D12_RESOURCE_BARRIER back[] = {
+          barrier(pair.b, D3D12_RESOURCE_STATE_COPY_SOURCE, kRead),
+          barrier(c_.second.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)};
+      list->ResourceBarrier(2, back);
+    });
+    must(queue_->Signal(fences_[1].Get(), value_), "Signal");
+    result.submitted = true;
+    if (c_.throws) throw std::runtime_error("engine failure");
+    if (c_.fail) return false;
+    result.a_state = result.b_state = kRead;
+    result.waits[0] = {fences_[1].Get(), value_};
+    result.waits[2] = {fences_[0].Get(), value_};
+    if (!c_.hold) {
+      result.texture = result_.Get();
+      result.texture_state = kRead;
+    }
+    return true;
+  }
+
+ private:
+  static constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+  template <typename F>
+  void run(F&& record) {
+    lists_.emplace_back();
+    allocators_.emplace_back();
+    must(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE,
+                                         IID_PPV_ARGS(&allocators_.back())),
+         "CreateCommandAllocator");
+    must(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, allocators_.back().Get(),
+                                    nullptr, IID_PPV_ARGS(&lists_.back())),
+         "CreateCommandList");
+    record(lists_.back().Get());
+    must(lists_.back()->Close(), "Close");
+    ID3D12CommandList* lists[] = {lists_.back().Get()};
+    queue_->ExecuteCommandLists(1, lists);
+  }
+
+  ComPtr<ID3D12Device> device_;
+  ExternalControl& c_;
+  ComPtr<ID3D12CommandQueue> queue_;
+  ComPtr<ID3D12Fence> fences_[2];
+  uint64_t value_ = 0;
+  ComPtr<ID3D12Resource> result_;
+  std::vector<ComPtr<ID3D12CommandAllocator>> allocators_;
+  std::vector<ComPtr<ID3D12GraphicsCommandList>> lists_;
+};
+
 tw_setup make_setup(Host& host, uint32_t format = TW_FORMAT_RGBA8, uint32_t width = 160,
                     uint32_t height = 90) {
   tw_setup s = {};
@@ -366,6 +482,13 @@ struct Client {
       : host(h), setup(make_setup(h, format, width, height)) {
     const tw_status status =
         tw::open_session(&setup, std::make_unique<CopyEngine>(control), &session);
+    if (status != TW_OK) throw std::runtime_error("open_session: " + std::to_string(status));
+  }
+  Client(Host& h, ExternalControl& external, uint32_t format = TW_FORMAT_RGBA8, uint32_t width = 160,
+         uint32_t height = 90)
+      : host(h), setup(make_setup(h, format, width, height)) {
+    const tw_status status = tw::open_session(
+        &setup, std::make_unique<ExternalTestEngine>(h, external), &session);
     if (status != TW_OK) throw std::runtime_error("open_session: " + std::to_string(status));
   }
   ~Client() {
@@ -971,6 +1094,224 @@ void test_engine() {
   TW_CHECK(host.errors() == 0);
 }
 
+// Content, order and flags with an external engine; every output is used again and again.
+void test_external(uint32_t format) {
+  Host host;
+  ExternalControl e;
+  Client c(host, e, format, 162, 90);
+  TW_CHECK(c.feed(0) == TW_OK && c.drain());
+  TW_CHECK(c.take_hold(TW_REASON_FIRST));
+  tw::PairTicks ticks;
+  for (uint64_t id = 1; id <= 12; ++id) {
+    e.copy_b = id % 3 != 0;
+    TW_CHECK(c.tween_of(id));
+    // The GPU time is not available; the time of its end and of the copy of the picture are.
+    TW_CHECK(c.tween.gpu_ns == 0 && tw::last_ticks(c.session, ticks));
+    TW_CHECK(ticks.begin == ticks.end && ticks.copy_end > ticks.copy_begin);
+    TW_CHECK(ticks.end > ticks.copy_end);
+    TW_CHECK(host.holds(c.tween.texture, e.copy_b ? id : id - 1));
+    TW_CHECK(c.give(c.tween, host.fence.Get(), host.value) == TW_OK);
+  }
+  TW_CHECK(e.calls == "xccccccccccc");
+  // A cut, and a repeat, which is none.
+  e.copy_b = false;
+  TW_CHECK(c.feed(13, TW_PICTURE_DISCONTINUITY) == TW_OK && c.drain());
+  TW_CHECK(c.take_hold(TW_REASON_DISCONTINUITY));
+  TW_CHECK(c.tween_of(14) && host.holds(c.tween.texture, 13) && c.give(c.tween) == TW_OK);
+  TW_CHECK(c.feed(14, TW_PICTURE_REPEAT) == TW_OK);
+  TW_CHECK(c.tween_of(15) && host.holds(c.tween.texture, 14) && c.give(c.tween) == TW_OK);
+  TW_CHECK(e.calls == "xcccccccccccxc");
+  TW_CHECK(c.close() == TW_OK && e.alive == 0);
+  TW_CHECK(host.errors() == 0);
+}
+
+// No part of the session goes ahead of the engine: not the result, and not the pictures it reads.
+void test_external_gates() {
+  Host host;
+  ExternalControl e;
+  Client c(host, e);
+  TW_CHECK(c.feed(0) == TW_OK && c.drain());
+  TW_CHECK(c.take_hold(TW_REASON_FIRST));
+  TW_CHECK(c.tween_of(1) && c.give(c.tween) == TW_OK);
+
+  // The engine waits for the picture, and nobody waits on the CPU.
+  const ComPtr<ID3D12Fence> ready = host.make_fence();
+  ComPtr<ID3D12Resource> tex = c.texture();
+  TW_CHECK(wait(host.fence.Get(), host.write(tex.Get(), 100)));
+  const uint64_t written = host.write(tex.Get(), 2, ready.Get(), 1);
+  TW_CHECK(c.feed_raw(tex.Get(), 2, host.fence.Get(), written) == TW_OK);
+  TW_CHECK(!wait(c.release.fence, c.release.value, kBlockedMs) && c.take() == TW_NOT_READY);
+  must(ready->Signal(1), "Signal");
+  TW_CHECK(c.drain(1) && c.take() == TW_OK && host.holds(c.tween.texture, 2));
+  TW_CHECK(c.give(c.tween) == TW_OK);
+
+  // The result is late. The picture is released all the same.
+  e.gate = host.make_fence();
+  e.gate_value = 1;
+  TW_CHECK(c.feed(3) == TW_OK && c.drain());
+  TW_CHECK(!wait(c.release.fence, c.release.value + 1, kBlockedMs) && c.take() == TW_NOT_READY);
+  must(e.gate->Signal(1), "Signal");
+  TW_CHECK(c.drain(1) && c.take() == TW_OK && host.holds(c.tween.texture, 3));
+  TW_CHECK(c.give(c.tween) == TW_OK);
+
+  // Still reading picture 4 after the result: its slot is not used again before that.
+  e.late = host.make_fence();
+  e.late_value = 1;
+  TW_CHECK(c.feed(4) == TW_OK && c.drain());
+  TW_CHECK(!wait(c.release.fence, c.release.value + 1, kBlockedMs) && c.take() == TW_NOT_READY);
+  int more = 0;
+  tw_status status = TW_OK;
+  for (uint64_t id = 5; id < 12 && status == TW_OK; ++id) {
+    status = c.feed(id);
+    if (status == TW_OK) {
+      ++more;
+    }
+  }
+  TW_CHECK(status == TW_FULL && more >= 1);  // 4 slots, 2 in use, 1 the last picture
+  must(e.late->Signal(1), "Signal");
+  const double limit = now_ms() + kWaitMs;
+  while (c.take() == TW_NOT_READY && now_ms() < limit) Sleep(1);
+  TW_CHECK(c.tween.b_id == 4 && c.tween.texture != nullptr && host.holds(c.tween.texture, 4));
+  TW_CHECK(host.holds(e.second.Get(), 4));
+  TW_CHECK(c.give(c.tween) == TW_OK);
+  for (int i = 0; i < more; ++i) TW_CHECK(c.take_hold(TW_REASON_BUSY));
+  // The next pair is told that some were skipped.
+  e.late.Reset();
+  e.copy_b = false;
+  const uint64_t last = 4 + static_cast<uint64_t>(more);
+  TW_CHECK(c.tween_of(last + 1) && host.holds(c.tween.texture, last));
+  TW_CHECK(c.give(c.tween) == TW_OK);
+  TW_CHECK(e.calls == "xcccx");
+  TW_CHECK(c.close() == TW_OK);
+  TW_CHECK(host.errors() == 0);
+}
+
+// The output is not overwritten while its consumer reads it, and the input is free at its release.
+void test_external_fences() {
+  Host host;
+  ExternalControl e;
+  Client c(host, e, TW_FORMAT_RGBA8, 1024, 1024);
+  ComPtr<ID3D12Resource> tex = c.texture();
+  for (uint64_t id = 0; id < 10; ++id) {
+    beat();
+    const ComPtr<ID3D12Fence> gate = host.make_fence();
+    TW_CHECK(wait(host.fence.Get(), host.write(tex.Get(), id)));
+    TW_CHECK(c.feed_raw(tex.Get(), id, gate.Get(), 1) == TW_OK);
+    const uint64_t overwritten = host.write(tex.Get(), id + 1000, c.release.fence, c.release.value);
+    must(gate->Signal(1), "Signal");
+    TW_CHECK(wait(host.fence.Get(), overwritten));
+    if (id == 0) {
+      TW_CHECK(c.take_hold(TW_REASON_FIRST));
+      continue;
+    }
+    TW_CHECK(c.drain(1) && c.take() == TW_OK && host.holds(c.tween.texture, id));
+    TW_CHECK(c.give(c.tween) == TW_OK);
+  }
+  // Every output with a consumer that is not done.
+  const ComPtr<ID3D12Fence> consumer = host.make_fence();
+  tw_tween kept[3] = {};
+  for (uint64_t i = 0; i < 3; ++i) {
+    TW_CHECK(c.tween_of(10 + i));
+    kept[i] = c.tween;
+  }
+  for (const tw_tween& t : kept) TW_CHECK(c.give(t, consumer.Get(), 1) == TW_OK);
+  TW_CHECK(c.feed(13) == TW_OK && c.drain());
+  TW_CHECK(!wait(c.release.fence, c.release.value + 1, kBlockedMs));
+  for (uint64_t i = 0; i < 3; ++i) TW_CHECK(host.holds(kept[i].texture, 10 + i));
+  must(consumer->Signal(1), "Signal");
+  TW_CHECK(c.drain(1) && c.take() == TW_OK && host.holds(c.tween.texture, 13));
+  TW_CHECK(c.give(c.tween) == TW_OK);
+  TW_CHECK(c.close() == TW_OK);
+  TW_CHECK(host.errors() == 0);
+}
+
+// Holds, with and without GPU work. The pictures come back to COMMON (the debug layer looks).
+void test_external_hold() {
+  Host host;
+  ExternalControl e;
+  Client c(host, e);
+  TW_CHECK(c.feed(0) == TW_OK && c.drain());
+  TW_CHECK(c.take_hold(TW_REASON_FIRST));
+  for (uint64_t id = 1; id <= 8; ++id) {
+    e.refuse = id % 2 == 0;
+    e.hold = !e.refuse;
+    TW_CHECK(c.feed(id) == TW_OK && c.drain(e.hold ? 1 : 0));
+    TW_CHECK(c.take_hold(TW_REASON_ENGINE));
+  }
+  TW_CHECK(c.stats().pairs == 0 && c.stats().holds[TW_REASON_ENGINE] == 8);
+  TW_CHECK(e.calls == "xccccccc");
+  // A hold whose work has not ended keeps the next pair out.
+  e.refuse = false;
+  e.hold = true;
+  e.late = host.make_fence();
+  e.late_value = 1;
+  TW_CHECK(c.feed(9) == TW_OK && c.take_hold(TW_REASON_ENGINE));
+  TW_CHECK(c.feed(10) == TW_OK && c.take_hold(TW_REASON_BUSY));
+  must(e.late->Signal(1), "Signal");
+  TW_CHECK(c.drain());
+  e.late.Reset();
+  e.hold = false;
+  TW_CHECK(c.tween_of(11) && host.holds(c.tween.texture, 11) && c.give(c.tween) == TW_OK);
+  TW_CHECK(c.close() == TW_OK && e.alive == 0);
+  TW_CHECK(host.errors() == 0);
+}
+
+// What was submitted before a failure is not tracked, so nothing may be freed.
+void test_external_failure() {
+  Host host;
+  for (int kind = 0; kind < 3; ++kind) {
+    ExternalControl e;
+    Client c(host, e);
+    TW_CHECK(c.feed(0) == TW_OK && c.take_hold(TW_REASON_FIRST));
+    TW_CHECK(c.tween_of(1) && c.give(c.tween) == TW_OK);
+    e.fail_early = kind == 0;
+    e.fail = kind == 1;
+    e.throws = kind == 2;
+    TW_CHECK(c.feed(2) == TW_FAILED);
+    TW_CHECK(c.release.fence != nullptr && c.drain());
+    TW_CHECK(c.feed(3) == TW_FAILED && c.take() == TW_FAILED);
+    TW_CHECK(c.close() == (kind == 0 ? TW_OK : TW_FAILED));
+    TW_CHECK(e.alive == (kind == 0 ? 0 : 1));
+    Sleep(50);  // the engine of the leaked session may still be working
+  }
+  TW_CHECK(host.errors() == 0);
+}
+
+// Closing with work in flight waits for it; after 2 s everything is leaked.
+void test_external_close() {
+  Host host;
+  for (const bool opens : {true, false}) {
+    ExternalControl e;
+    Client c(host, e);
+    e.gate = host.make_fence();
+    e.gate_value = 1;
+    TW_CHECK(c.feed(0) == TW_OK && c.feed(1) == TW_OK);
+    if (opens) must(e.gate->Signal(1), "Signal");
+    TW_CHECK(c.close() == (opens ? TW_OK : TW_TIMEOUT));
+    TW_CHECK(e.alive == (opens ? 0 : 1));
+    must(e.gate->Signal(1), "Signal");
+    Sleep(50);
+  }
+  TW_CHECK(SUCCEEDED(host.device->GetDeviceRemovedReason()));
+  TW_CHECK(host.errors() == 0);
+}
+
+void test_external_lost() {
+  Host host;
+  ExternalControl e;
+  Client c(host, e);
+  TW_CHECK(c.feed(0) == TW_OK && c.take_hold(TW_REASON_FIRST));
+  TW_CHECK(c.tween_of(1));
+  TW_CHECK(host.errors() == 0);
+  ComPtr<ID3D12Resource> tex = c.texture();
+  ComPtr<ID3D12Device5> device5;
+  must(host.device.As(&device5), "ID3D12Device5");
+  device5->RemoveDevice();
+  TW_CHECK(c.feed_raw(tex.Get(), 2, host.fence.Get(), 0) == TW_DEVICE_LOST);
+  TW_CHECK(c.take() == TW_DEVICE_LOST);
+  TW_CHECK(c.close() == TW_OK && e.alive == 0);
+}
+
 void test_lost() {
   Host host;
   Client c(host);
@@ -1143,6 +1484,14 @@ constexpr Case kCases[] = {
     {"two_sessions", test_two_sessions},
     {"engine", test_engine},
     {"lost", test_lost},
+    {"external_rgba8", [] { test_external(TW_FORMAT_RGBA8); }},
+    {"external_nv12", [] { test_external(TW_FORMAT_NV12); }},
+    {"external_gates", test_external_gates},
+    {"external_fences", test_external_fences},
+    {"external_hold", test_external_hold},
+    {"external_failure", test_external_failure},
+    {"external_close", test_external_close},
+    {"external_lost", test_external_lost},
     {"pace", test_pace},
 };
 
@@ -1157,6 +1506,7 @@ int main(int argc, char** argv) {
     std::fputs("usage: core_gpu_test <case> [--adapter hardware]\n", stderr);
     return 2;
   }
+  if (g_hardware && !tw::gpu_allowed()) return tw::kExitGpuNotAllowed;
   const tw::Handle thread(CreateThread(nullptr, 0, watchdog, nullptr, 0, nullptr));
   for (const Case& c : kCases) {
     if (c.name != name) continue;

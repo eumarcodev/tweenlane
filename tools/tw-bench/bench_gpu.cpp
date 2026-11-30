@@ -6,6 +6,8 @@
 #include <cstring>
 
 #include "git_commit.h"  // generated at build time
+#include "core/session.h"
+#include "engines/factory.h"
 #include "win_process.h"
 
 namespace tw::bench {
@@ -62,7 +64,12 @@ void wait_fence(ID3D12Device* device, ID3D12Fence* fence, uint64_t value,
   must(device->GetDeviceRemovedReason(), "waiting for the GPU", device);
 }
 
+void require_gpu_allowed() {
+  if (!gpu_allowed()) throw ExitError(kExitGpuNotAllowed, "no hardware GPU allowed");
+}
+
 Gpu::Gpu(bool warp) {
+  if (!warp) require_gpu_allowed();  // before anything else
   ComPtr<IDXGIFactory6> factory;
   must(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
   if (warp) {
@@ -211,7 +218,7 @@ void Gpu::copy(ID3D12Resource* texture, uint8_t* packed, bool to_texture) {
   ID3D12CommandList* lists[] = {list_.Get()};
   queue_->ExecuteCommandLists(1, lists);
   must(queue_->Signal(fence.Get(), ++fence_value), "Signal", device.Get());
-  wait_fence(device.Get(), fence.Get(), fence_value);
+  wait_fence(device.Get(), fence.Get(), fence_value, beat);
   if (!to_texture) transfer_rows();
 }
 
@@ -233,6 +240,22 @@ std::optional<tw_engine> parse_engine(std::wstring_view name) {
 const char* engine_name(tw_engine engine) { return kEngines[engine]; }
 const char* reason_name(uint32_t reason) {
   return reason < TW_REASON_COUNT ? kReasons[reason] : "unknown";
+}
+
+void open_session(const tw_setup& setup, const RunOptions& options, tw_session** session) {
+  std::unique_ptr<tw::Engine> engine;
+  must(tw::make_engine(setup, engine, options.amf), "the engine cannot be opened", setup.device);
+  must(tw::open_session(&setup, std::move(engine), session), "open_session", setup.device);
+}
+
+void write_engine_options(Json& json, const RunOptions& options) {
+  json.key("engine_options").open();
+  if (options.engine == TW_ENGINE_AMF) {
+    json.field("profile", options.amf.high ? "high" : "super");
+    json.field("fallback", options.amf.fallback).field("future_frame", false);
+    json.field("mv_search", "native").field("runtime", tw::amf_version());
+  }
+  json.close();
 }
 
 const char* git_commit() { return TW_GIT_COMMIT; }

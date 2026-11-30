@@ -284,6 +284,59 @@ void test_engine_hold() {
   TW_CHECK(t.accept(200, 2, false, false, 0, kAllFree).pair);
 }
 
+// What an external engine is told: is A the end of its history?
+void test_history() {
+  const auto is = [](const Schedule::Accepted& a, bool contiguous) {
+    return a.pair && a.contiguous == contiguous;
+  };
+  Schedule s(100, 1000, 20);
+  TW_CHECK(!feed(s, 0).pair);
+  TW_CHECK(is(feed(s, 100), false));  // the first pair
+  Result r;
+  TW_CHECK(s.take(0, kDone, r) == TW_HOLD);
+  const auto drop = [&] {
+    while (s.take(kMax, kDone, r) != TW_EMPTY) {
+    }
+  };
+  drop();
+  TW_CHECK(is(feed(s, 200), true));
+  drop();
+  feed(s, 250, kDone, false, true);  // a repeat changes nothing
+  feed(s, 150);                      // nor does a refused picture
+  TW_CHECK(is(feed(s, 300), true));
+  drop();
+  TW_CHECK(!feed(s, 400, 0).pair);  // busy
+  drop();
+  TW_CHECK(!feed(s, 500, 0).pair);
+  drop();
+  TW_CHECK(is(feed(s, 600), false));
+  drop();
+  TW_CHECK(is(feed(s, 700), true));
+  drop();
+  TW_CHECK(!feed(s, 800, kDone, true).pair);  // discontinuity
+  drop();
+  TW_CHECK(is(feed(s, 900), false));
+  drop();
+  TW_CHECK(!feed(s, 1100).pair);  // gap
+  drop();
+  TW_CHECK(is(feed(s, 1200), false));
+  drop();
+  TW_CHECK(!feed(s, 1400).pair);  // a gap again
+  drop();
+  TW_CHECK(is(s.accept(1500, 1, false, false, kDone, kAllFree), false));
+  s.engine_hold();
+  drop();
+  TW_CHECK(is(s.accept(1600, 1, false, false, kDone, kAllFree), true));
+  const uint64_t value = s.engine_hold_submitted();
+  drop();
+  TW_CHECK(!s.accept(1700, 1, false, false, value - 1, kAllFree).pair);  // still in flight
+  drop();
+  TW_CHECK(is(s.accept(1800, 1, false, false, value, kAllFree), false));
+  s.engine_hold();
+  drop();
+  TW_CHECK(is(s.accept(1900, 1, false, false, value, kAllFree), true));
+}
+
 void test_results_full() {
   Result r;
   Schedule s(1, 0, 20);
@@ -326,6 +379,8 @@ class Model {
   uint64_t seen[TW_REASON_COUNT] = {};
   uint64_t full = 0;
   uint64_t bad_order = 0;
+  uint64_t next = 0;
+  uint64_t restarts = 0;
 
  private:
   static constexpr int64_t kInterval = 101;
@@ -438,9 +493,19 @@ class Model {
       TW_CHECK(a.output >= 0 && (usable >> a.output & 1u) != 0);
       if ((usable & done) != 0) TW_CHECK((done >> a.output & 1u) != 0);
       TW_CHECK(a.a_slot == slot_ && content_[a.a_slot] == id_);
-      if (pick(8) == 0) {
+      // What an external engine is told about its history, from the list of what came after it.
+      TW_CHECK(a.contiguous == (generated_ && since_.empty()));
+      ++(a.contiguous ? next : restarts);
+      const int hold = pick(16);
+      if (hold == 0) {
         schedule_.engine_hold();
         e.reason = TW_REASON_ENGINE;
+      } else if (hold == 1) {
+        const uint64_t value = schedule_.engine_hold_submitted();
+        TW_CHECK(value > last_value_);
+        last_value_ = value;
+        e.reason = TW_REASON_ENGINE;
+        work_.push_back({value, {a.a_slot, a.slot}, -1, true});
       } else {
         e.value = schedule_.start_pair();
         e.output = a.output;
@@ -451,6 +516,12 @@ class Model {
       }
     }
     if (e.reason != TW_REASON_NONE) ++seen[e.reason];
+    if (!a.pair) {
+      since_.push_back(e.reason);
+    } else {
+      generated_ = true;
+      since_.clear();
+    }
     expected_.push_back(e);
 
     has_history_ = true;
@@ -529,6 +600,8 @@ class Model {
   int phase_ = 0;
   bool has_history_ = false;
   bool cut_ = false;
+  bool generated_ = false;         // a pair was
+  std::vector<tw_reason> since_;   // what the pictures after the last such pair gave
   int64_t time_ = 0;
   uint64_t id_ = 0;
   int slot_ = -1;
@@ -546,12 +619,16 @@ void test_model() {
   uint64_t seen[TW_REASON_COUNT] = {};
   uint64_t full = 0;
   uint64_t bad_order = 0;
+  uint64_t next = 0;
+  uint64_t restarts = 0;
   for (uint32_t seed = 1; seed <= 100; ++seed) {
     Model model(seed);
     model.run(4000);
     for (int i = 0; i < TW_REASON_COUNT; ++i) seen[i] += model.seen[i];
     full += model.full;
     bad_order += model.bad_order;
+    next += model.next;
+    restarts += model.restarts;
     if (tw_check_detail::failures > 0) {
       std::fprintf(stderr, "model: seed %u\n", seed);
       return;
@@ -559,7 +636,7 @@ void test_model() {
   }
   // The random walk reached every case.
   for (int i = TW_REASON_FIRST; i < TW_REASON_COUNT; ++i) TW_CHECK(seen[i] >= 100);
-  TW_CHECK(full >= 100 && bad_order >= 100);
+  TW_CHECK(full >= 100 && bad_order >= 100 && next >= 100 && restarts >= 100);
 }
 
 }  // namespace
@@ -573,6 +650,7 @@ int main() {
   test_busy();
   test_outputs();
   test_engine_hold();
+  test_history();
   test_results_full();
   test_model();
   return TW_CHECK_RESULT();

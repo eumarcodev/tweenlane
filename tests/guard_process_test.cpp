@@ -22,6 +22,7 @@ std::wstring victim_path;
 constexpr DWORD kRefused = 240;
 constexpr DWORD kAborted = 241;
 constexpr DWORD kInternal = 242;
+constexpr DWORD kKillFailed = 243;
 
 constexpr char kPlenty[] = "90000 90000 90000";
 
@@ -203,9 +204,11 @@ void test_refused() {
   TW_CHECK(wait_exit(start_guard(kSensorFile, {L"exit", L"0"})) == kRefused);
   TW_CHECK(log_says("refused", "committed_unreadable"));
 
-  // A real machine cannot have this much free memory.
-  TW_CHECK(wait_exit(start_guard({L"--no-vram", L"--start-ram", L"999999999"}, {L"exit", L"0"})) ==
-           kRefused);
+  // An option replaces the limit. From the file: with the real counters, too little free committed
+  // memory would be the reason instead.
+  write_sensors(kPlenty);
+  TW_CHECK(wait_exit(start_guard(with_sensor_file({L"--no-vram", L"--start-ram", L"90001"}),
+                                 {L"exit", L"0"})) == kRefused);
   TW_CHECK(log_says("refused", "ram_low"));
 }
 
@@ -259,6 +262,32 @@ void test_hang() {
   TW_CHECK(log_says("aborted", "hang"));
 
   TW_CHECK(wait_exit(start_guard(options, {L"beat", L"1500", L"exit"})) == 0);
+  TW_CHECK(log_says("exited", "none"));
+}
+
+void test_kill_failed() {
+  write_sensors(kPlenty);
+  tw::Handle guard =
+      start_guard(with_sensor_file({L"--test-unkillable", L"400"}), {L"tree", L"pids.txt"});
+  Tree tree;
+  TW_CHECK(wait_tree(tree));
+  const double crossing = now_ms();
+  write_sensors("90000 90000 1535");
+  TW_CHECK(wait_exit(guard) == kKillFailed);
+  TW_CHECK(now_ms() - crossing >= 400);
+  TW_CHECK(log_says("kill_failed", "vram_low"));
+  TW_CHECK(both_dead(tree, 5000));  // the end of the guard closes the job
+
+  write_sensors(kPlenty);
+  TW_CHECK(wait_exit(start_guard(with_sensor_file({L"--test-unkillable", L"400", L"--hang", L"500"}),
+                                 {L"wait"})) == kKillFailed);
+  TW_CHECK(log_says("kill_failed", "hang"));
+
+  // A tree that does end is aborted, and one that ends by itself is not touched.
+  TW_CHECK(wait_exit(start_guard(with_sensor_file({L"--hang", L"500"}), {L"wait"})) == kAborted);
+  TW_CHECK(log_says("aborted", "hang"));
+  TW_CHECK(wait_exit(start_guard(with_sensor_file({L"--test-unkillable", L"400"}),
+                                 {L"exit", L"3"})) == 3);
   TW_CHECK(log_says("exited", "none"));
 }
 
@@ -350,6 +379,7 @@ int wmain(int argc, wchar_t** argv) {
       {L"unreadable", test_unreadable}, {L"job_limit", test_job_limit},
       {L"hang", test_hang},             {L"guard_killed", test_guard_killed},
       {L"exit_code", test_exit_code},   {L"arguments", test_arguments},
+      {L"kill_failed", test_kill_failed},
   };
   for (const auto& test : cases) {
     if (name != test.name) continue;

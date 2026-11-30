@@ -7,7 +7,7 @@ target_link_libraries(guard_victim PRIVATE tw_common tweenlane_warnings)
 
 add_executable(guard_process_test guard_process_test.cpp)
 target_link_libraries(guard_process_test PRIVATE tw_common tweenlane_warnings)
-foreach(case IN ITEMS abort refused unreadable job_limit hang guard_killed exit_code arguments)
+foreach(case IN ITEMS abort refused unreadable job_limit hang guard_killed kill_failed exit_code arguments)
   set(work_dir "${CMAKE_CURRENT_BINARY_DIR}/guard work/${case}")
   file(MAKE_DIRECTORY "${work_dir}")
   add_test(NAME guard_${case} COMMAND guard_process_test ${case}

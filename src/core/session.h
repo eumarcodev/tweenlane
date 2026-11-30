@@ -15,7 +15,7 @@ tw_status open_session(const tw_setup* setup, std::unique_ptr<Engine> engine, tw
 struct PairTicks {
   uint64_t copy_begin = 0;  // the copy of picture B into the session
   uint64_t copy_end = 0;
-  uint64_t begin = 0;  // the engine
+  uint64_t begin = 0;  // the engine; the same as `end` with an external one
   uint64_t end = 0;
 };
 

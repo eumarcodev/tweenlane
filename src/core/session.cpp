@@ -115,6 +115,8 @@ struct tw_session {
   bool usable_texture(ID3D12Resource* texture) const;
   HRESULT init_timestamps();
   tw_status submit(uint64_t value);
+  tw_status submit_external(const Schedule::Accepted& accepted);
+  void resolve_ticks(const Schedule::Accepted& accepted, UINT begin, UINT end);
   void stamp(UINT query) { list_->EndQuery(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, query); }
 
   tw_setup setup_;
@@ -122,6 +124,7 @@ struct tw_session {
   ComPtr<ID3D12CommandQueue> queue_;
   ComPtr<ID3D12Fence> fence_;
   ComPtr<ID3D12CommandAllocator> pair_allocator_;
+  uint64_t external_value_ = 0;  // of the last pair that an external engine submitted work for
   ComPtr<ID3D12GraphicsCommandList> list_;
   ComPtr<ID3D12QueryHeap> queries_;
   ComPtr<ID3D12Resource> ticks_buffer_;
@@ -130,6 +133,9 @@ struct tw_session {
   PairTicks last_ticks_;
   bool has_last_ticks_ = false;
   std::unique_ptr<Engine> engine_;
+  // Alive until the next pair: it was copied by then. After engine_, so that it is released before the
+  // engine ends the component it belongs to.
+  ComPtr<ID3D12Resource> external_texture_;
   Input inputs_[kRing];
   Output outputs_[kOutputs];
   Schedule schedule_;
@@ -353,17 +359,14 @@ tw_status tw_session::feed(const tw_picture& picture, tw_release& release) {
   if (FAILED(pair_allocator_->Reset()) || FAILED(list_->Reset(pair_allocator_.Get(), nullptr))) {
     return fail();
   }
+  if (engine_->external() != nullptr) return submit_external(accepted);
   Output& output = outputs_[accepted.output];
   const UINT pair_query = kOutputQuery + 2 * static_cast<UINT>(accepted.output);
   stamp(pair_query);
   const bool generate = engine_->record(list_.Get(), inputs_[accepted.a_slot].texture.Get(),
                                         input.texture.Get(), output.texture.Get());
   stamp(pair_query + 1);
-  const uint64_t ticks_at = sizeof(PairTicks) * static_cast<uint64_t>(accepted.output);
-  list_->ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, copy_query, 2,
-                          ticks_buffer_.Get(), ticks_at);
-  list_->ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, pair_query, 2,
-                          ticks_buffer_.Get(), ticks_at + offsetof(PairTicks, begin));
+  resolve_ticks(accepted, pair_query, pair_query + 1);
   if (FAILED(list_->Close())) return fail();
   if (!generate) {
     schedule_.engine_hold();
@@ -375,6 +378,89 @@ tw_status tw_session::feed(const tw_picture& picture, tw_release& release) {
     return fail();
   }
   return submit(value);
+}
+
+void tw_session::resolve_ticks(const Schedule::Accepted& accepted, UINT begin, UINT end) {
+  const uint64_t at = sizeof(PairTicks) * static_cast<uint64_t>(accepted.output);
+  const auto resolve = [&](UINT query, UINT count, uint64_t offset) {
+    list_->ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, query, count,
+                            ticks_buffer_.Get(), at + offset);
+  };
+  resolve(2 * static_cast<UINT>(accepted.slot), 2, offsetof(PairTicks, copy_begin));
+  resolve(begin, 1, offsetof(PairTicks, begin));
+  resolve(end, 1, offsetof(PairTicks, end));
+}
+
+// The engine submits its work to a queue of its own. Ours then waits for it, copies the result and
+// signals the value of the pair, as with the other engines. `list_` is open when this is called.
+tw_status tw_session::submit_external(const Schedule::Accepted& accepted) {
+  ExternalPair pair;
+  pair.a = inputs_[accepted.a_slot].texture.Get();
+  pair.b = inputs_[accepted.slot].texture.Get();
+  pair.contiguous = accepted.contiguous;
+  pair.fence = fence_.Get();
+  pair.value = accepted.copy_value;
+  pair.previous = external_value_;
+  external_texture_.Reset();
+  ExternalResult result;
+  untracked_ = true;  // until our queue waits for it; also if this throws
+  if (!engine_->external()->process(pair, result)) {
+    untracked_ = result.submitted;
+    return fail();
+  }
+  if (!result.submitted) {
+    untracked_ = false;
+    if (result.texture != nullptr || FAILED(list_->Close())) return fail();
+    schedule_.engine_hold();
+    return TW_OK;
+  }
+
+  external_texture_ = result.texture;
+  const auto to_common = [&](ID3D12Resource* texture, D3D12_RESOURCE_STATES state) {
+    if (state == D3D12_RESOURCE_STATE_COMMON) return;
+    const D3D12_RESOURCE_BARRIER barrier = transition(texture, state, D3D12_RESOURCE_STATE_COMMON);
+    list_->ResourceBarrier(1, &barrier);
+  };
+  to_common(pair.a, result.a_state);
+  to_common(pair.b, result.b_state);
+  if (result.texture != nullptr) {
+    ID3D12Resource* output = outputs_[accepted.output].texture.Get();
+    D3D12_RESOURCE_BARRIER barriers[] = {
+        transition(output, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
+        transition(result.texture, result.texture_state, D3D12_RESOURCE_STATE_COPY_SOURCE)};
+    const UINT count = result.texture_state == D3D12_RESOURCE_STATE_COPY_SOURCE ? 1 : 2;
+    list_->ResourceBarrier(count, barriers);
+    record_copy(list_.Get(), output, result.texture);
+    for (D3D12_RESOURCE_BARRIER& barrier : barriers) {
+      std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    }
+    list_->ResourceBarrier(count, barriers);
+    // The engine has no begin: both are the end, so that gpu_ns is 0, "not available".
+    const UINT query = kOutputQuery + 2 * static_cast<UINT>(accepted.output);
+    stamp(query);
+    resolve_ticks(accepted, query, query);
+  }
+  if (FAILED(list_->Close())) return fail();
+  for (const ExternalResult::Wait& wait : result.waits) {
+    if (wait.fence != nullptr && FAILED(queue_->Wait(wait.fence, wait.value))) return fail();
+  }
+  uint64_t value = 0;
+  if (result.texture != nullptr) {
+    const Output& output = outputs_[accepted.output];
+    if (output.consumer_fence != nullptr &&
+        FAILED(queue_->Wait(output.consumer_fence.Get(), output.consumer_value))) {
+      return fail();
+    }
+    value = schedule_.start_pair();
+  } else {
+    value = schedule_.engine_hold_submitted();
+  }
+  const tw_status status = submit(value);
+  if (status == TW_OK) {
+    untracked_ = false;
+    external_value_ = value;
+  }
+  return status;
 }
 
 tw_status tw_session::take(int64_t now, tw_tween& out) {

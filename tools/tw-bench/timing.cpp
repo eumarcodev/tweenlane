@@ -190,7 +190,7 @@ class TimingRun {
       must(tw::open_session(&setup, o_.engine_factory(setup, device()), &session_), "open_session",
            device());
     } else {
-      must(tw_open(&setup, &session_), "tw_open", device());
+      open_session(setup, o_, &session_);
     }
     queue_ = tw::session_queue(session_);
     must(queue_->GetTimestampFrequency(&frequency_), "GetTimestampFrequency", device());
@@ -296,7 +296,7 @@ class TimingRun {
       }
       tw::PairTicks ticks;
       if (!tw::last_ticks(session_, ticks)) continue;
-      s.gpu = static_cast<int64_t>(tween.gpu_ns);
+      if (tween.gpu_ns != 0) s.gpu = static_cast<int64_t>(tween.gpu_ns);  // 0: not available
       s.copy = static_cast<int64_t>(tw::ticks_to_ns(ticks.copy_begin, ticks.copy_end, frequency_));
       uint64_t gpu_now = 0;
       uint64_t cpu_now = 0;
@@ -368,7 +368,7 @@ class TimingRun {
     Json j;
     j.open().field("schema", 1).field("kind", "timing");
     j.field("engine", o_.engine_factory ? "test" : engine_name(o_.engine));
-    j.key("engine_options").open().close();
+    write_engine_options(j, o_);
     j.field("format", o_.format == TW_FORMAT_NV12 ? "nv12" : "rgba8");
     j.field("width", o_.width).field("height", o_.height);
     j.key("rate");

@@ -46,6 +46,7 @@ class Schedule {
     bool pair = false;             // the caller must call start_pair() or engine_hold() next
     int a_slot = -1;
     int output = -1;
+    bool contiguous = false;  // see ExternalPair; only with `pair`
   };
   // `consumer_done`: bit n says that output n has no consumer fence pending. Such outputs are used
   // first; a free one whose fence is pending is used as well (the GPU waits on that fence).
@@ -55,6 +56,9 @@ class Schedule {
   uint64_t start_pair();
   // The engine does not want the pair of the last accept().
   void engine_hold();
+  // The same, but GPU work that uses its two slots was submitted. Returns the value to signal after
+  // that work. No other pair starts before it.
+  uint64_t engine_hold_submitted();
 
   // TW_OK, TW_HOLD, TW_NOT_READY or TW_EMPTY.
   tw_status take(int64_t now, uint64_t completed, Result& out);
@@ -84,6 +88,7 @@ class Schedule {
   uint64_t last_id_ = 0;
   int last_slot_ = -1;
   int a_slot_ = -1;  // of the pair that accept() proposed
+  bool contiguous_ = false;  // the last picture was the B of a pair that the engine got
 
   uint64_t last_value_ = 0;
   uint64_t pair_value_ = 0;  // of the newest pair given to the GPU

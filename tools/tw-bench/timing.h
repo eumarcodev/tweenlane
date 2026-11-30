@@ -29,7 +29,7 @@ struct TimingSample {
   int64_t feed_lateness = kNone;  // start of tw_feed after its deadline; none in max mode
   int64_t feed_cpu = kNone;
   int64_t take_cpu = kNone;
-  int64_t gpu = kNone;                 // the engine, between timestamps
+  int64_t gpu = kNone;                 // the engine, between timestamps; none if external
   int64_t copy = kNone;                // the copy of the picture, between timestamps
   int64_t feed_to_copy_begin = kNone;  // timestamps converted with GetClockCalibration
   int64_t feed_to_gpu_end = kNone;     // same

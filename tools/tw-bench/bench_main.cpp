@@ -22,7 +22,8 @@ constexpr char kUsage[] =
     "       tw-bench quality --clip FILE --engine E --out-dir DIR [--fps N/D]\n"
     "                [--discontinuity PAIR]...\n"
     "both: [--adapter hardware|warp] [--guard-log FILE]\n"
-    "  --engine    hold | blend\n"
+    "      [--amf-profile super|high] [--amf-fallback on|off]\n"
+    "  --engine    hold | blend | amf (the two options above are for it)\n"
     "  --rate      pairs per second; a \"max\" run is not comparable with the paced ones\n"
     "  --delay-us  presentation delay (half an interval plus 10 ms, or 8.3 ms above 30 pairs/s)\n"
     "  --fps       rate of the pictures that are fed, after dropping the odd frames of the clip\n"
@@ -32,7 +33,8 @@ constexpr char kUsage[] =
     "tests only: --test-budget-mb N, --test-remove-device K (on WARP)\n"
     "The hardware adapter (the default) is meant to run under tw-guard --heartbeat.\n"
     "exit code: 0 ok, 1 failed, 2 usage, 3 the clip cannot be read or is damaged,\n"
-    "  20 above 90 % of the DXGI budget, 21 device removed, 22 no progress for 30 s.\n";
+    "  20 above 90 % of the DXGI budget, 21 device removed, 22 no progress for 30 s,\n"
+    "  23 the hardware adapter without TWEENLANE_ALLOW_GPU=1.\n";
 
 [[noreturn]] void usage(const std::string& what) { throw ExitError(kExitUsage, what); }
 
@@ -61,6 +63,12 @@ bool parse_common(std::wstring_view name, const std::wstring& value, RunOptions&
   } else if (name == L"--adapter") {
     if (value != L"hardware" && value != L"warp") usage("unknown adapter");
     o.warp = value == L"warp";
+  } else if (name == L"--amf-profile") {
+    if (value != L"super" && value != L"high") usage("unknown profile");
+    o.amf.high = value == L"high";
+  } else if (name == L"--amf-fallback") {
+    if (value != L"on" && value != L"off") usage("--amf-fallback is on or off");
+    o.amf.fallback = value == L"on";
   } else if (name == L"--guard-log") {
     o.guard_log = value;
   } else if (name == L"--test-budget-mb") {
@@ -128,6 +136,7 @@ void run(int argc, wchar_t** argv) {
   if (common.test_remove_at != 0 && !common.warp) usage("--test-remove-device is for WARP only");
   if (!is_timing) {
     if (q.clip.empty() || q.out_dir.empty()) usage("--clip and --out-dir are required");
+    if (!q.warp) require_gpu_allowed();
     run_quality(q);
     return;
   }
@@ -138,6 +147,7 @@ void run(int argc, wchar_t** argv) {
   if (t.format == TW_FORMAT_NV12 && (t.width % 2 != 0 || t.height % 2 != 0)) {
     usage("NV12 needs an even size");
   }
+  if (!t.warp) require_gpu_allowed();
   // What an earlier run left must not pass for the result of this one.
   if (!DeleteFileW(out.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
     throw ExitError(kExitFailed, "cannot replace the result file");

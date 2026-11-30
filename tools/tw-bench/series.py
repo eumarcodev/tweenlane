@@ -10,6 +10,10 @@ Writes DIR/<name>.<run>.json and DIR/<name>.<run>.guard.log for each run, and DI
 run that the guard refused or aborted, or that failed in any way, is listed there as invalid, with
 the reason, and is left out of the pooled numbers. The exit code is 0 only if every run is valid.
 The limits of the guard are always its defaults.
+
+The series stops at the first run that ended with anything but 0. With a case on the hardware adapter
+it starts nothing unless TWEENLANE_ALLOW_GPU is exactly 1 (exit code 23), and it also stops at the
+first trace of a fault of the GPU (hardware_watch.py), before the first run and after each one.
 """
 
 import argparse
@@ -18,6 +22,9 @@ import os
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hardware_watch  # noqa: E402
 
 SCHEMA = 1
 
@@ -96,6 +103,13 @@ def write_invalid(case, result_path, log_path, reason):
         json.dump(record, f)
 
 
+def on_hardware(case):
+    """The hardware adapter is the default of tw-bench. Only exactly "--adapter warp" is not it."""
+    adapters = [value for name, value in zip(case["args"], case["args"][1:] + [""])
+                if name == "--adapter"]
+    return adapters != ["warp"]
+
+
 def run_one(bench, guard, case, number, out_dir):
     stem = "%s.%d" % (case["name"], number)
     result_path = os.path.join(out_dir, stem + ".json")
@@ -110,12 +124,14 @@ def run_one(bench, guard, case, number, out_dir):
     except OSError:
         reason = "the guard did not start"
         write_invalid(case, result_path, log_path, reason)
-        return None, {"file": stem + ".json", "reason": reason, "guard": None}
+        return None, {"file": stem + ".json", "reason": reason, "guard": None,
+                      "exit_code": -1}
     end = read_guard_result(log_path)
     result, reason = check(exit_code, end, result_path)
     if reason is not None and not os.path.exists(result_path):
         write_invalid(case, result_path, log_path, reason)
-    return result, {"file": stem + ".json", "reason": reason, "guard": end}
+    return result, {"file": stem + ".json", "reason": reason, "guard": end,
+                    "exit_code": exit_code}
 
 
 def summarize_case(case, runs):
@@ -184,7 +200,8 @@ def load_cases(path):
     return cases
 
 
-def main(argv):
+def main(argv, env=None, watch=None):
+    env = os.environ if env is None else env
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--bench", required=True)
     parser.add_argument("--guard", required=True)
@@ -203,6 +220,18 @@ def main(argv):
     summary_path = os.path.join(out_dir, "summary.json")
     if os.path.exists(summary_path):
         os.remove(summary_path)
+
+    if any(on_hardware(case) for case in cases):
+        if not hardware_watch.allowed(env):
+            print("refused: %s is not exactly 1" % hardware_watch.ALLOW_GPU)
+            return hardware_watch.EXIT_NOT_ALLOWED
+        watch = watch or hardware_watch.system_watch(os.path.abspath(options.guard), out_dir)
+        stopped = watch.check()
+        if stopped is not None:
+            print("stopped before the first run: %s" % stopped)
+            return 1
+    else:
+        watch = None
 
     runs = {case["name"]: [] for case in cases}
     order = []
@@ -223,6 +252,14 @@ def main(argv):
             with open(summary_path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
                 json.dump(summary, f, indent=1)
             os.replace(summary_path + ".tmp", summary_path)
+            code = info["exit_code"]
+            if watch is not None:
+                stopped = watch.check(code)
+            else:
+                stopped = "exit code %d" % code if code != 0 else None
+            if stopped is not None:
+                print("stopped after %s.%d: %s" % (case["name"], number, stopped), flush=True)
+                return 1
     return 1 if any(r is None for rs in runs.values() for _, r, _ in rs) else 0
 
 
