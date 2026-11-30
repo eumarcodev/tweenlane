@@ -142,6 +142,8 @@ struct SplitResult {
 // it passes to next(): next() releases that one first, so at most 4 frames are alive in this path
 // (3 in practice). With an even number of source frames the last truth has no B: it is dropped
 // and counted in dropped_truth().
+// The end or the first failure is terminal: every later next() returns the same result. That
+// includes kPoolExhausted, which the splitter reports as kFailed and does not retry.
 class TripletSplitter {
  public:
   explicit TripletSplitter(PipeReader& reader) : reader_(reader) {}
@@ -164,7 +166,7 @@ class TripletSplitter {
   uint64_t source_frames_ = 0;
   uint64_t triplets_ = 0;
   uint64_t dropped_truth_ = 0;
-  bool ended_ = false;
+  std::optional<SplitResult> final_;
 };
 
 struct VideoInfo {
@@ -185,6 +187,8 @@ std::optional<VideoInfo> probe_video(const std::wstring& ffprobe, const std::wst
                                      std::chrono::milliseconds timeout, std::string* error);
 
 // The ffmpeg command line arguments that write the file as RGBA8 frames to stdout.
+// Note: YUV input without color tags is converted by swscale with its default matrix, so real
+// clips must carry BT.709 tags.
 std::vector<std::wstring> ffmpeg_rawvideo_args(const std::wstring& file);
 
 // Full path of an executable found on PATH (".exe" is added), if any.

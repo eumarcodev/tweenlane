@@ -444,6 +444,43 @@ void test_splitter_failure() {
   TW_CHECK(splitter.triplets() == 2);
 }
 
+void test_splitter_failure_is_sticky() {
+  struct Case {
+    std::vector<std::wstring> args;
+    size_t pool_capacity;
+    std::optional<uint64_t> expect;
+    tw::ReadStatus want;
+  };
+  const Case cases[] = {
+      {{L"truncated", L"8", L"5", L"3"}, 8, std::nullopt, tw::ReadStatus::kTruncated},
+      {{L"exit", L"3", L"8", L"4"}, 8, std::nullopt, tw::ReadStatus::kChildFailed},
+      {{L"frames", L"8", L"5"}, 8, 4, tw::ReadStatus::kCountMismatch},
+      {{L"frames", L"8", L"5"}, 2, std::nullopt, tw::ReadStatus::kPoolExhausted},
+  };
+  for (const Case& c : cases) {
+    tw::FramePool pool(8, c.pool_capacity);
+    tw::PipeReaderOptions o = helper_options(c.args);
+    o.expect_frames = c.expect;
+    std::string error;
+    auto reader = tw::PipeReader::start(o, pool, &error);
+    TW_CHECK(reader != nullptr);
+    if (!reader) continue;
+    tw::TripletSplitter splitter(*reader);
+    tw::Triplet t;
+    tw::SplitResult r;
+    while ((r = splitter.next(&t)).status == tw::SplitStatus::kTriplet) {
+    }
+    TW_CHECK(r.status == tw::SplitStatus::kFailed);
+    TW_CHECK(r.failure.status == c.want);
+    for (int i = 0; i < 2; ++i) {
+      const tw::SplitResult again = splitter.next(&t);
+      TW_CHECK(again.status == tw::SplitStatus::kFailed);
+      TW_CHECK(again.failure.status == r.failure.status);
+      TW_CHECK(again.failure.detail == r.failure.detail);
+    }
+  }
+}
+
 void test_early_destruction() {
   tw::FramePool pool(16);
   std::string error;
@@ -632,6 +669,7 @@ int wmain(int argc, wchar_t** argv) {
   test_expect_frames();
   test_splitter_counts();
   test_splitter_failure();
+  test_splitter_failure_is_sticky();
   test_early_destruction();
   return TW_CHECK_RESULT();
 }

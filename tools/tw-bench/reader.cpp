@@ -482,11 +482,8 @@ ReadResult TripletSplitter::read(Frame* f) {
 
 SplitResult TripletSplitter::next(Triplet* out) {
   *out = Triplet{};  // let go of the caller's frames before taking new ones
+  if (final_) return *final_;
   SplitResult result;
-  if (ended_) {
-    result.status = SplitStatus::kEnd;
-    return result;
-  }
 
   Frame a = std::move(carry_);
   Frame truth;
@@ -512,13 +509,13 @@ SplitResult TripletSplitter::next(Triplet* out) {
     result.status = SplitStatus::kTriplet;
     return result;
   }
-  ended_ = true;
   if (r.status == ReadStatus::kEnd) {
     result.status = SplitStatus::kEnd;
   } else {
     result.status = SplitStatus::kFailed;
     result.failure = r;
   }
+  final_ = result;  // terminal: every later call gives the same result
   return result;
 }
 
