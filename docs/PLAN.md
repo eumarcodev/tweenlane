@@ -62,7 +62,7 @@ picture should be easier (**to be measured**).
 
 | | RIFE (PyTorch) | RIFE Vulkan (ncnn) | AMD AMF FRC | FidelityFX Optical Flow | FSR Frame Generation 3.1 / 4 |
 |---|---|---|---|---|---|
-| Code license | MIT [F1][F2] | rife-ncnn-vulkan MIT [F3]; ncnn BSD-3 and third parties [F4] | headers and samples MIT [F5]; closed runtime, in the driver, whose terms are **not verified** | MIT in v1.1.4 [F8]; sources also MIT in 2.4.0 [F9] | FSR 3 sources MIT; DLLs redistributable in binary form only, no reverse engineering [F9] |
+| Code license | MIT [F1][F2] | rife-ncnn-vulkan MIT [F3]; ncnn BSD-3 and third parties [F4] | headers and samples MIT [F5]; closed runtime, in the driver, whose terms are recorded in [licenses](licenses.md) | MIT in v1.1.4 [F8]; sources also MIT in 2.4.0 [F9] | FSR 3 sources MIT; DLLs redistributable in binary form only, no reverse engineering [F9] |
 | Weights license | the author declares MIT for the models linked in the README [F2] | converted by third parties; same declaration at the origin; conversion chain **not verified** | no weights exposed | no network | FSR 4: inside the DLL, under the binary license |
 | Training data | Vimeo90K in the paper [F10]; its page states no license [F11]. Data of the 4.x models: **not verified** | same | not applicable | not applicable | **not verified** |
 | RX 9070 XT on Windows | HIP runtime listed as supported [F12]; PyTorch run **not verified** | runs on Vulkan GPUs, AMD included [F3]; run on this card **not verified** | no official list per GPU [F6]; third-party reports of it running on this card [F7] | needs SM 6.2 and `msad4` [F8]; stand-alone run **not verified** | FSR 4 needs RX 9000 or later and Windows 11, and AMD publishes figures for this card [F13] |
