@@ -8,7 +8,7 @@
 
 #include "win_process.h"
 #include "synth.h"
-#include "synth_sha256.h"
+#include "sha256.h"
 
 #include <psapi.h>
 

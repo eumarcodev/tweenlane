@@ -8,7 +8,7 @@
 
 #include "win_process.h"
 #include "reader.h"
-#include "reader_sha256.h"
+#include "sha256.h"
 
 namespace {
 

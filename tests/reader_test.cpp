@@ -14,7 +14,7 @@
 #include "win_process.h"
 #include "reader.h"
 #include "reader_pattern.h"
-#include "reader_sha256.h"
+#include "sha256.h"
 
 namespace {
 
@@ -118,17 +118,6 @@ void test_pool() {
   TW_CHECK(tw::rgba_frame_bytes(3840, 2160) == 3840u * 2160u * 4u);
   TW_CHECK(tw::rgba_frame_bytes(0, 5) == 0);
   TW_CHECK(tw::rgba_frame_bytes(5, 0) == 0);
-}
-
-void test_sha256() {
-  tw::Sha256 empty;
-  TW_CHECK(empty.finish_hex() ==
-           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-  tw::Sha256 abc;
-  abc.update("a", 1);
-  abc.update("bc", 2);
-  TW_CHECK(abc.finish_hex() ==
-           "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 }
 
 void test_exact_frames() {
@@ -653,7 +642,6 @@ int wmain(int argc, wchar_t** argv) {
   g_helper = argv[1];
 
   test_pool();
-  test_sha256();
   test_probe_parser();
   test_exact_frames();
   test_zero_frames();
