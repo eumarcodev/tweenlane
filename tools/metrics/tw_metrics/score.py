@@ -4,6 +4,7 @@ Pairing: reference frame 2k+1 is the withheld truth of pair k, generated frame k
 shown for pair k. Reference frames 2k and 2k+2 are A and B. At most four decoded frames are held
 at once (A, truth, B, generated).
 """
+import hashlib
 import json
 import os
 import time
@@ -35,6 +36,14 @@ def _scrub(value):
     if isinstance(value, str) and ("\\" in value or value[1:3] == ":/" or value.startswith("/")):
         return value.replace("\\", "/").rsplit("/", 1)[-1]
     return value
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def load_run(path):
@@ -156,6 +165,8 @@ def score_run(reference, run_path, out_path, manifest_path=None, info_path=None,
     t0 = time.time()
     run = load_run(run_path)
     pairs, w, h = run["pairs"], run["width"], run["height"]
+    if sha256_file(reference).lower() != str(run["clip"].get("sha256", "")).lower():
+        raise MetricsError("the SHA-256 of the reference file differs from run.json clip.sha256")
     rw, rh, rn = video.probe(reference)
     gen_path = os.path.join(os.path.dirname(os.path.abspath(run_path)), "generated.mkv")
     gw, gh, gn = video.probe(gen_path)

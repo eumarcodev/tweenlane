@@ -57,10 +57,19 @@ def synth_frames(scene, width, height, fps, count, speed=960, seed=1):
     return [np.ascontiguousarray(raw[i, :, :, :3]) for i in range(count)], meta
 
 
-def write_run(folder, frames_status, width, height, engine="test", name="clip"):
+def sha256_file(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_run(folder, frames_status, width, height, engine="test", name="clip", sha=None):
     run = {"schema": 1, "kind": "quality", "engine": engine, "engine_options": {},
            "width": width, "height": height, "source_fps": {"num": 30, "den": 1},
-           "clip": {"name": name, "sha256": "0" * 64}, "pairs": len(frames_status),
+           "clip": {"name": name, "sha256": sha or "0" * 64}, "pairs": len(frames_status),
            "frames": [{"k": k, "status": s, "reason": "" if s == "ok" else "test"}
                       for k, s in enumerate(frames_status)],
            "driver": "none", "adapter": "none", "guard_log": "guard.log", "git_commit": "test"}

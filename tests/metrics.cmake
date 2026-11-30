@@ -24,7 +24,7 @@ if(TWEENLANE_METRICS_PYTHON AND EXISTS "${TWEENLANE_METRICS_PYTHON}"
   set(metrics_env "TW_SYNTH=$<TARGET_FILE:tw-synth>" "TW_METRICS_TMP=${metrics_tmp}"
       "TORCH_HOME=${TWEENLANE_METRICS_TORCH_HOME}" "PYTHONDONTWRITEBYTECODE=1"
       "TW_METRICS_REQUIRE=1")
-  foreach(module IN ITEMS test_image_metrics test_stats test_report test_lpips test_crosscheck
+  foreach(module IN ITEMS test_image_metrics test_stats test_video test_report test_lpips test_crosscheck
                            test_score)
     add_test(NAME metrics_${module}
              COMMAND "${TWEENLANE_METRICS_PYTHON}" -m unittest tests.${module}

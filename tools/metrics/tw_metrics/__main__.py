@@ -23,8 +23,11 @@ def parser():
     r.add_argument("--runs", nargs="+", required=True, help="scores.json files")
     r.add_argument("--timing", nargs="*", help="tw-bench timing JSON files")
     r.add_argument("--out", required=True, help="output directory")
-    r.add_argument("--baseline", default="frc")
-    r.add_argument("--vram-ceiling-mb", type=float)
+    r.add_argument("--baseline", default="amf")
+    r.add_argument("--manifest", help="manifest: its held_out clips are the held-out set")
+    r.add_argument("--format", default="rgba8", help="pixel format of the timing runs that count")
+    r.add_argument("--vram-ceiling-mb", type=float,
+                   help="session ceiling; default 1024, 2048 for rife engines")
     r.add_argument("--licensed", help="comma list of engines whose license is approved")
 
     c = sub.add_parser("selfcheck", help="check the instruments on procedural pictures")

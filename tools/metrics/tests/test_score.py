@@ -23,6 +23,7 @@ class Pipeline(unittest.TestCase):
         cls.tmp = common.scratch()
         cls.ref = os.path.join(cls.tmp.name, "ref.mkv")
         common.encode(cls.frames, cls.ref)
+        cls.sha = common.sha256_file(cls.ref)
         cls.truth = [cls.frames[2 * k + 1] for k in range(N)]
         cls.a = [cls.frames[2 * k] for k in range(N)]
 
@@ -34,7 +35,8 @@ class Pipeline(unittest.TestCase):
         folder = os.path.join(self.tmp.name, name)
         os.makedirs(folder, exist_ok=True)
         common.encode(shown, os.path.join(folder, "generated.mkv"))
-        run = common.write_run(folder, status or ["ok"] * len(shown), W, H, name=name)
+        run = common.write_run(folder, status or ["ok"] * len(shown), W, H, name=name,
+                               sha=self.sha)
         out = os.path.join(folder, "scores.json")
         return score.score_run(self.ref, run, out, manifest, info, self.lp if lpips else None)
 
@@ -81,7 +83,7 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(MetricsError):
             self.run_case(self.truth[:-1], name="short")
         folder = os.path.join(self.tmp.name, "short")
-        run = common.write_run(folder, ["ok"] * (N - 1), W, H)  # pairs says 5, reference has 13
+        run = common.write_run(folder, ["ok"] * (N - 1), W, H, sha=self.sha)  # pairs says 5, reference has 13
         with self.assertRaises(MetricsError):
             score.score_run(self.ref, run, os.path.join(folder, "s.json"), lpips_model=None)
 
@@ -90,7 +92,7 @@ class Pipeline(unittest.TestCase):
         folder = os.path.join(self.tmp.name, "small")
         os.makedirs(folder, exist_ok=True)
         common.encode(small, os.path.join(folder, "generated.mkv"))
-        run = common.write_run(folder, ["ok"] * N, 80, 48)
+        run = common.write_run(folder, ["ok"] * N, 80, 48, sha=self.sha)
         with self.assertRaises(MetricsError):
             score.score_run(self.ref, run, os.path.join(folder, "s.json"), lpips_model=None)
 
@@ -103,8 +105,16 @@ class Pipeline(unittest.TestCase):
             data = f.read()
         with open(gen, "wb") as f:
             f.write(data[: len(data) // 2])
-        run = common.write_run(folder, ["ok"] * N, W, H)
+        run = common.write_run(folder, ["ok"] * N, W, H, sha=self.sha)
         with self.assertRaises(MetricsError):
+            score.score_run(self.ref, run, os.path.join(folder, "s.json"), lpips_model=None)
+
+    def test_reference_with_another_sha256_is_an_error(self):
+        folder = os.path.join(self.tmp.name, "sha")
+        os.makedirs(folder, exist_ok=True)
+        common.encode(self.truth, os.path.join(folder, "generated.mkv"))
+        run = common.write_run(folder, ["ok"] * N, W, H, sha="ab" * 32)
+        with self.assertRaisesRegex(MetricsError, "SHA-256"):
             score.score_run(self.ref, run, os.path.join(folder, "s.json"), lpips_model=None)
 
     def test_no_absolute_path_in_the_output(self):
@@ -144,7 +154,7 @@ class CutPairs(unittest.TestCase):
                 folder = os.path.join(d, name)
                 os.makedirs(folder)
                 common.encode(shown, os.path.join(folder, "generated.mkv"))
-                run = common.write_run(folder, ["ok"] * N, W, H)
+                run = common.write_run(folder, ["ok"] * N, W, H, sha=common.sha256_file(ref))
                 s = score.score_run(ref, run, os.path.join(folder, "s.json"), info_path=info_path,
                                     lpips_model=None)
                 rec = s["frames"][3]

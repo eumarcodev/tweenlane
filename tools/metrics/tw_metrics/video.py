@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 
 import numpy as np
 
@@ -40,8 +41,17 @@ def read_frames(path, width, height):
     """
     cmd = [_tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(path), "-map", "0:v:0",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    return _stream(cmd, width, height, os.path.basename(str(path)))
+
+
+def _stream(cmd, width, height, name):
+    """Runs `cmd` and yields its stdout as frames. stderr is drained on a thread, so a chatty
+    decoder can never block on a full pipe; any stderr text or a failing exit is an error."""
     size = width * height * 3
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    err_parts = []
+    drain = threading.Thread(target=lambda: err_parts.append(proc.stderr.read()), daemon=True)
+    drain.start()
     ok = False
     try:
         while True:
@@ -56,15 +66,16 @@ def read_frames(path, width, height):
             if got == 0:
                 break
             if got != size:
-                raise MetricsError(os.path.basename(str(path)) + " ends inside a frame")
+                raise MetricsError(name + " ends inside a frame")
             yield np.frombuffer(buf, dtype=np.uint8).reshape(height, width, 3)
         ok = True
     finally:
         if not ok:
             proc.kill()
         proc.stdout.close()
-        err = proc.stderr.read().decode("utf-8", "replace").strip()
+        drain.join()
         proc.stderr.close()
         code = proc.wait()
+    err = b"".join(err_parts).decode("utf-8", "replace").strip()
     if code != 0 or err:
-        raise MetricsError("ffmpeg failed on " + os.path.basename(str(path)) + ": " + err)
+        raise MetricsError("ffmpeg failed on " + name + ": " + err[:300])
