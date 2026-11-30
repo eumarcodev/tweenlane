@@ -1,0 +1,9 @@
+# Build output
+/build/
+/out/
+CMakeUserPresets.json
+
+# Videos and raw frames never go into Git
+*.mkv
+*.yuv
+*.rgba
