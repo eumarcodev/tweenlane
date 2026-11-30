@@ -223,9 +223,13 @@ targets, not measurements.
   to either side, 8 of 8 outputs were 1.00 pixel off the middle, against the 0.5 allowed. Speeds of 2, 3,
   4, 10, 16 and 32 pixels passed. The criterion was not loosened.
 - **A pace test that could not see what it was for (30 November 2026):** it gave the pictures ready before
-  the call. With a picture that is not ready yet, `tw_feed` took about 13 ms in 8 of 12 small gated cases,
-  above the 10 ms allowed. Nothing in those tests checked the time, so they passed. Found by reading the
-  output of the hardware runs.
+  the call. In 8 of 12 small gated cases the first pair after a cut took about 13 ms in `tw_feed`, above the
+  10 ms allowed. Nothing in those tests checked the time, so they passed. Found by reading the output.
+- **A conclusion drawn too early (30 November 2026):** the orchestrator told the author, and wrote in a pull
+  request, that FRC waits on the CPU for a picture that is not ready, and the author approved a fix for
+  that. A trace of one case then showed that of five such pairs only the first was slow (13.2 ms; the others
+  took 1.0 to 1.3 ms). So it looks like a cost of the first pending picture, once, not a wait.
+  The text was corrected and the fix was not made on that ground.
 
 ## License
 
