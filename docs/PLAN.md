@@ -345,6 +345,20 @@ After each phase: evidence in `docs/evidence/`, and a stop for the author's deci
 Order: 1.1 → 1.2 → (1.3, 1.4) → 1.5 → 1.6 → 1.9 → 1.10 → 1.7 → 1.8 → 1.11 → 1.12. One task per pull
 request. Test before code in 1.2, 1.5, 1.6 and 1.8.
 
+**Size of the phase 1 benchmark.** Reduced on 30 November 2026, before any number of the FRC engine in
+Tweenlane existed, because the full set would take about 11 h of scoring and 3.5 h of GPU time:
+
+- Quality: 7 synthetic clips at 3840x2160 and 60 fps (`motion` at 240, 960 and 2880 px/s; `occlusion`,
+  `hud`, `cut` and `transparency` at 960 px/s), **201 frames each, 100 pairs** instead of 300. Engines:
+  `hold`, `blend`, and FRC SUPER with the fallback on and off. Real clips go back to 300 pairs.
+- Timing: 5 runs of 60 s per case, only for the cases that decide: 30 pairs/s, RGBA8, `hold`, `blend`
+  and FRC SUPER, with the GPU free and at 60 % and 90 % load; NV12 for FRC only. FRC at 60 pairs/s
+  (RGBA8, GPU free) once, as information.
+- The rule of section 6.6 is **not** applied in phase 1: there is no challenger, and most groups have a
+  single synthetic clip, so nothing is held out from anything.
+- The second target does not block: if it becomes an obstacle, the work goes on with 30 to 60 fps only,
+  and what was found is recorded.
+
 **Phase 1 is done when all of these hold:**
 
 1. the watchdog aborts in 10 of 10 tests;
