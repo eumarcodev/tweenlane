@@ -219,8 +219,13 @@ targets, not measurements.
 - **Hardware runs that did not start (30 November 2026):** the orchestrator built a case list with a Windows
   line ending stuck to a name, and the first fix did not work. The runner refused both batches before
   anything started. A test was also called without its required argument.
-- **A hardware case that failed, and is still open (30 November 2026):** with a displacement of 6 pixels, 8 of
-  8 outputs were 1.00 pixel off the middle, against the 0.5 allowed. The criterion was not loosened.
+- **Two hardware cases that failed, and are still open (30 November 2026):** with a displacement of 6 pixels,
+  to either side, 8 of 8 outputs were 1.00 pixel off the middle, against the 0.5 allowed. Speeds of 2, 3,
+  4, 10, 16 and 32 pixels passed. The criterion was not loosened.
+- **A pace test that could not see what it was for (30 November 2026):** it gave the pictures ready before
+  the call. With a picture that is not ready yet, `tw_feed` took about 13 ms in 8 of 12 small gated cases,
+  above the 10 ms allowed. Nothing in those tests checked the time, so they passed. Found by reading the
+  output of the hardware runs.
 
 ## License
 
