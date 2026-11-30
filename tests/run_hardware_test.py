@@ -243,6 +243,32 @@ class Runner(unittest.TestCase):
         self.assertEqual((counts["pace_30_pending_rgba8"], counts["pace_30_pending_nv12"]), ("", ""))
         self.assertEqual((counts["open_close"], counts["smoke"], counts["repeat_nv12"]), ("100", "", "2"))
 
+    def test_survey(self):
+        cases = run_hardware.CASES
+        survey = [case for case in cases if case.startswith("survey_")]
+        self.assertEqual((len(survey), len(set(survey))), (65, 65))
+        # After the last motion case, before the first one of history, and in one piece.
+        at = cases.index(survey[0])
+        self.assertEqual(cases[at:at + 65], survey)
+        self.assertTrue(cases[at - 1].startswith("motion_"))
+        self.assertEqual(cases[at + 65], "history_rgba8_discontinuity_12")
+        for name in ("noise8_super_6_0", "noise8_super_m6_0", "noise8_super_6_6", "noise8_super_0_6",
+                     "noise8_super_6_2", "sum_super_12_0", "blocks_high_7_0", "noise8_super_7_0_1080"):
+            self.assertIn("survey_" + name, survey)
+        # Unattended, but not without the other gate, and each one in a process of its own.
+        asked = [survey[-1], "motion_speed_6_0", "history_nv12_gap_12", survey[0]]
+        result, started, _ = self.go(FakePc(*[OK] * 5), [0] * 4, asked)
+        self.assertEqual(result, 0)
+        self.assertEqual([c[c.index("--") + 2] for c in started],
+                         ["motion_speed_6_0", survey[0], survey[-1], "history_nv12_gap_12"])
+        self.assertEqual(self.go(FakePc(OK), [0], [survey[0]], {})[:2], (23, []))
+        # A failure of the machine stops it like any other case.
+        self.assertEqual(len(self.go(FakePc(OK, OK, OK), [1, 0], survey[:2])[1]), 1)
+        for bad in ("survey", "survey_", "survey_noise8_super_11_0", "survey_noise8_super_6", "survey_*",
+                    "survey_noise9_super_6_0", "survey_noise8_super_6_0_720", "noise8_super_6_0"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.go(FakePc(OK), [0], [bad])
+
     def test_all_good(self):
         pc = FakePc(OK, OK, OK)
         result, started, _ = self.go(pc, [0, 0], ["flat_1000", "motion_nv12_high_off"])

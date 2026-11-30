@@ -25,3 +25,11 @@ add_executable(alignment_judge_test alignment_judge_test.cpp)
 target_link_libraries(alignment_judge_test PRIVATE tweenlane_warnings)
 add_test(NAME alignment_judge COMMAND alignment_judge_test)
 set_tests_properties(alignment_judge PROPERTIES TIMEOUT 60)
+
+# The pictures of the survey, and how sure the estimate of a shift is on them. No GPU.
+add_executable(alignment_survey_test alignment_survey_test.cpp)
+target_link_libraries(alignment_survey_test PRIVATE tweenlane tweenlane_warnings)
+foreach(what IN ITEMS pictures noise8 noise12 noise16 noise5 blocks gradient sum)
+  add_test(NAME alignment_survey_${what} COMMAND alignment_survey_test ${what})
+  set_tests_properties(alignment_survey_${what} PROPERTIES TIMEOUT 60)
+endforeach()

@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "alignment_judge.h"
+#include "alignment_pictures.h"
 #include "bench_gpu.h"
 #include "check.h"
 #include "core/copy.h"
@@ -41,7 +42,6 @@ using tw::AmfOptions;
 using tw::FrcStatus;
 using tw::bench::Gpu;
 using Microsoft::WRL::ComPtr;
-using Bytes = std::vector<uint8_t>;  // the planes one after the other, without padding
 
 constexpr int64_t kInterval = 33'000'000;
 constexpr uint32_t kDiscontinuity = TW_PICTURE_DISCONTINUITY;
@@ -107,43 +107,7 @@ double now_ms() { return static_cast<double>(tw::bench::qpc_ns(tw::bench::qpc())
 
 void must(HRESULT hr, const char* what) { tw::bench::must(hr, what, nullptr); }
 
-struct Shape {
-  uint32_t format = TW_FORMAT_RGBA8;
-  uint32_t width = 640;
-  uint32_t height = 360;
-  bool nv12() const { return format == TW_FORMAT_NV12; }
-  size_t bytes() const {
-    const size_t n = static_cast<size_t>(width) * height;
-    return nv12() ? n / 2 * 3 : n * 4;
-  }
-  // The luma, or the green of RGBA (all three colors are the same in these pictures).
-  Plane luma(const Bytes& b) const {
-    Plane p = {static_cast<int>(width), static_cast<int>(height), {}};
-    p.data.resize(static_cast<size_t>(width) * height);
-    for (size_t i = 0; i < p.data.size(); ++i) p.data[i] = nv12() ? b[i] : b[i * 4 + 1];
-    return p;
-  }
-};
-
 // ---- pictures
-
-template <typename F>  // luma(x, y)
-Bytes paint(const Shape& s, F&& luma) {
-  Bytes out(s.bytes(), 128);
-  for (uint32_t y = 0; y < s.height; ++y) {
-    for (uint32_t x = 0; x < s.width; ++x) {
-      const uint8_t v = luma(static_cast<int>(x), static_cast<int>(y));
-      const size_t i = static_cast<size_t>(y) * s.width + x;
-      if (s.nv12()) {
-        out[i] = v;
-      } else {
-        out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = v;
-        out[i * 4 + 3] = 255;
-      }
-    }
-  }
-  return out;
-}
 
 constexpr int kFlats = 24;
 int flat_level(uint64_t n) { return 40 + 8 * static_cast<int>(n % kFlats); }
@@ -159,33 +123,6 @@ Bytes flat(const Shape& s, uint64_t n) {
     }
   }
   return out;
-}
-
-// Smooth noise: lattice points 8 pixels apart, interpolated. `low`..`low + range`.
-int noise(int scene, int x, int y, int low = 0, int range = 255) {
-  const auto hash = [scene](int a, int b) {
-    uint32_t n = static_cast<uint32_t>(a) * 73856093u ^ static_cast<uint32_t>(b) * 19349663u ^
-                 static_cast<uint32_t>(scene) * 83492791u;
-    n ^= n >> 13;
-    n *= 0x5bd1e995u;
-    n ^= n >> 15;
-    return static_cast<int>(n & 255u);
-  };
-  x += 1 << 20;
-  y += 1 << 20;
-  const int cx = x >> 3, cy = y >> 3, fx = x & 7, fy = y & 7;
-  const int top = hash(cx, cy) * (8 - fx) + hash(cx + 1, cy) * fx;
-  const int bottom = hash(cx, cy + 1) * (8 - fx) + hash(cx + 1, cy + 1) * fx;
-  return low + (top * (8 - fy) + bottom * fy) / 64 * range / 255;
-}
-
-// Scene 1 is dark and scene 2 is bright, with nothing in common. Both move, in opposite directions.
-Bytes scene(const Shape& s, int which, uint64_t n) {
-  const int t = static_cast<int>(n);
-  return paint(s, [&](int x, int y) {
-    return static_cast<uint8_t>(which == 1 ? noise(1, x + 8 * t, y, 0, kDarkMax)
-                                           : noise(2, x - 8 * t, y, kBrightMin, 255 - kBrightMin));
-  });
 }
 
 // ---- engines around the engine
@@ -614,41 +551,19 @@ void test_flat_wrong() {
 
 // ---- b) motion
 
-constexpr uint32_t kStrip = 64;    // rows at the top: flat, with the marker
-constexpr uint32_t kMarker = 24;   // its side
-constexpr int kMarkerStep = 8;     // pixels per picture
-int marker_x(uint64_t n) { return 48 + kMarkerStep * static_cast<int>(n); }
-
-Bytes moving(const Shape& s, uint64_t n, int dx, int dy) {
-  const int t = static_cast<int>(n);
-  return paint(s, [&](int x, int y) {
-    if (y < static_cast<int>(kStrip)) {
-      const int from = marker_x(n);
-      const bool in = x >= from && x < from + static_cast<int>(kMarker) && y >= 20 &&
-                      y < 20 + static_cast<int>(kMarker);
-      return static_cast<uint8_t>(in ? 235 : 60);
-    }
-    return static_cast<uint8_t>(noise(7, x - dx * t, y - dy * t, 16, 219));
-  });
-}
-
-Region motion_region(const Shape& s) {
-  return {80, static_cast<int>(kStrip) + 64, static_cast<int>(s.width) - 80,
-          static_cast<int>(s.height) - 64};
-}
-
 struct MotionCounts : Counts {
   int marker_half = 0, marker_off = 0;
   double worst_error = 0, worst_off = 0;  // `off`: pixels from the middle, in any axis
+  SurveyStats survey;
 };
 MotionCounts run_motion(Gpu& gpu, const Shape& s, const AmfOptions& o, Wrong wrong, int dx, int dy,
-                        int outputs) {
+                        int outputs, Content content = Content::noise8) {
   MotionCounts c;
   Client client(gpu, s, o, wrong);
-  client.begin([&](uint64_t n) { return moving(s, n, dx, dy); });
-  Plane a = s.luma(moving(s, 2, dx, dy));
+  client.begin([&](uint64_t n) { return moving(s, n, dx, dy, content); });
+  Plane a = s.luma(moving(s, 2, dx, dy, content));
   for (uint64_t n = 2; n < 2 + static_cast<uint64_t>(outputs); ++n) {
-    const Bytes next = moving(s, n + 1, dx, dy);
+    const Bytes next = moving(s, n + 1, dx, dy, content);
     const Plane b = s.luma(next), out = s.luma(client.tween(next));
     beat();
     const Motion m = judge_motion(a, b, out, motion_region(s), dx, dy);
@@ -664,6 +579,7 @@ MotionCounts run_motion(Gpu& gpu, const Shape& s, const AmfOptions& o, Wrong wro
     // A cross-fade has a marker of the wrong width, so it does not pass for one in the middle.
     const Bar bar = find_bar(out, 20 + kMarker / 2, 147.5);
     const double middle = (marker_x(n) + marker_x(n + 1) + static_cast<int>(kMarker)) / 2.0;
+    c.survey.add(m, dx, dy, bar_half(bar, middle, kMarker));
     if (bar_half(bar, middle, kMarker)) {
       ++c.marker_half;
     } else if (++c.marker_off <= 2) {
@@ -696,6 +612,34 @@ void test_motion_speed(int dx, int dy) {
   const MotionCounts c = run_motion(gpu, {}, {}, Wrong::none, dx, dy, 8);
   print("rgba8 SUPER fallback on", dx, dy, c);
   TW_CHECK(motion_passes(c, true));
+}
+
+std::string_view g_case;
+
+// INFORMATION ONLY: where FRC puts each kind of content, whatever the place is. See alignment_survey_test.cpp
+// for how far the numbers can be trusted. Only the machine can fail it: the device, the session, or an output
+// that is missing. The name of the case says what it is.
+void test_survey() {
+  constexpr int kOutputs = 8;
+  const std::optional<Survey> k = parse_survey(g_case.substr(std::string_view("survey_").size()));
+  if (!k) throw std::runtime_error("no such survey");
+  std::printf("%s: INFORMATION ONLY, the quality decides nothing. The wanted place is (%.1f,%.1f) from A\n",
+              g_case.data(), k->dx / 2.0, k->dy / 2.0);
+  HardwareGpu gpu;
+  Shape s;
+  if (k->hd) s = {TW_FORMAT_RGBA8, 1920, 1080};
+  AmfOptions options;
+  options.high = k->high;
+  const MotionCounts c = run_motion(gpu, s, options, Wrong::none, k->dx, k->dy, kOutputs, k->content);
+  print(std::string(g_case), k->dx, k->dy, c);
+  const Shift a = c.survey.from_a(), b = c.survey.from_b();
+  std::printf("%s: mean shift (%.2f,%.2f) from A, (%.2f,%.2f) from B; mean error %.2f and %.2f, worst %.2f; "
+              "half way by place %d of %d; marker half way %d (it moves by %d)\n",
+              g_case.data(), a.x, a.y, b.x, b.y, a.error, b.error, c.survey.worst_error, c.survey.half,
+              c.survey.outputs, c.survey.marker_half, kMarkerStep);
+  if (tw_check_detail::failures > 0) std::printf("%s: NOT VALID, an output is missing\n", g_case.data());
+  TW_CHECK(c.survey.outputs == kOutputs);
+  TW_CHECK(SUCCEEDED(gpu.device->GetDeviceRemovedReason()));
 }
 
 void test_motion_wrong() {
@@ -1153,6 +1097,72 @@ constexpr Case kCases[] = {
     {"motion_speed_3_0", [] { test_motion_speed(3, 0); }},
     {"motion_speed_m5_0", [] { test_motion_speed(-5, 0); }},
     {"motion_speed_7_3", [] { test_motion_speed(7, 3); }},
+    // Information only.
+    {"survey_noise8_super_1_0", test_survey},
+    {"survey_noise8_super_2_0", test_survey},
+    {"survey_noise8_super_3_0", test_survey},
+    {"survey_noise8_super_4_0", test_survey},
+    {"survey_noise8_super_5_0", test_survey},
+    {"survey_noise8_super_6_0", test_survey},
+    {"survey_noise8_super_7_0", test_survey},
+    {"survey_noise8_super_8_0", test_survey},
+    {"survey_noise8_super_9_0", test_survey},
+    {"survey_noise8_super_10_0", test_survey},
+    {"survey_noise8_super_12_0", test_survey},
+    {"survey_noise8_super_14_0", test_survey},
+    {"survey_noise8_super_m6_0", test_survey},
+    {"survey_noise8_super_6_6", test_survey},
+    {"survey_noise8_super_0_6", test_survey},
+    {"survey_noise8_super_6_2", test_survey},
+    {"survey_noise12_super_3_0", test_survey},
+    {"survey_noise12_super_5_0", test_survey},
+    {"survey_noise12_super_6_0", test_survey},
+    {"survey_noise12_super_7_0", test_survey},
+    {"survey_noise12_super_9_0", test_survey},
+    {"survey_noise12_super_12_0", test_survey},
+    {"survey_noise16_super_3_0", test_survey},
+    {"survey_noise16_super_5_0", test_survey},
+    {"survey_noise16_super_6_0", test_survey},
+    {"survey_noise16_super_7_0", test_survey},
+    {"survey_noise16_super_9_0", test_survey},
+    {"survey_noise16_super_12_0", test_survey},
+    {"survey_noise5_super_3_0", test_survey},
+    {"survey_noise5_super_5_0", test_survey},
+    {"survey_noise5_super_6_0", test_survey},
+    {"survey_noise5_super_7_0", test_survey},
+    {"survey_noise5_super_9_0", test_survey},
+    {"survey_noise5_super_12_0", test_survey},
+    {"survey_blocks_super_3_0", test_survey},
+    {"survey_blocks_super_5_0", test_survey},
+    {"survey_blocks_super_6_0", test_survey},
+    {"survey_blocks_super_7_0", test_survey},
+    {"survey_blocks_super_9_0", test_survey},
+    {"survey_blocks_super_12_0", test_survey},
+    {"survey_gradient_super_3_0", test_survey},
+    {"survey_gradient_super_5_0", test_survey},
+    {"survey_gradient_super_6_0", test_survey},
+    {"survey_gradient_super_7_0", test_survey},
+    {"survey_gradient_super_9_0", test_survey},
+    {"survey_gradient_super_12_0", test_survey},
+    {"survey_sum_super_3_0", test_survey},
+    {"survey_sum_super_5_0", test_survey},
+    {"survey_sum_super_6_0", test_survey},
+    {"survey_sum_super_7_0", test_survey},
+    {"survey_sum_super_9_0", test_survey},
+    {"survey_sum_super_12_0", test_survey},
+    {"survey_noise8_high_5_0", test_survey},
+    {"survey_noise8_high_6_0", test_survey},
+    {"survey_noise8_high_7_0", test_survey},
+    {"survey_noise12_high_5_0", test_survey},
+    {"survey_noise12_high_6_0", test_survey},
+    {"survey_noise12_high_7_0", test_survey},
+    {"survey_blocks_high_5_0", test_survey},
+    {"survey_blocks_high_6_0", test_survey},
+    {"survey_blocks_high_7_0", test_survey},
+    {"survey_noise8_super_3_0_1080", test_survey},
+    {"survey_noise8_super_5_0_1080", test_survey},
+    {"survey_noise8_super_6_0_1080", test_survey},
+    {"survey_noise8_super_7_0_1080", test_survey},
     {"history_rgba8_discontinuity_12", [] { test_history_case({}, 1, 2, "discontinuity", false); }},
     {"history_rgba8_discontinuity_12_gated", [] { test_history_case({}, 1, 2, "discontinuity", true); }},
     {"history_rgba8_discontinuity_21", [] { test_history_case({}, 2, 1, "discontinuity", false); }},
@@ -1201,6 +1211,17 @@ constexpr Case kCases[] = {
     {"lost", test_lost},
 };
 
+// The name of every survey case says what it is, so that its run cannot end with "no such survey".
+consteval bool survey_names_are_good() {
+  constexpr std::string_view kPrefix = "survey_";
+  for (const Case& c : kCases) {
+    if (c.name.starts_with(kPrefix) != (c.run == test_survey)) return false;
+    if (c.run == test_survey && (c.components != 1 || !parse_survey(c.name.substr(kPrefix.size())))) return false;
+  }
+  return true;
+}
+static_assert(survey_names_are_good());
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1228,6 +1249,7 @@ int main(int argc, char** argv) {
     if (c.name != name) continue;
     beat();
     g_components = c.components;
+    g_case = c.name;
     try {
       c.run();
     } catch (const std::exception& e) {

@@ -35,10 +35,19 @@ _SPEEDS = ["4_0", "16_0", "32_0", "m12_8", "2_0", "6_0", "m6_0", "10_0", "3_0", 
 _BREAKS = ["%s_%s%s" % (how, scenes, gated) for how in ("discontinuity", "gap", "busy")
            for scenes in ("12", "21") for gated in ("", "_gated")]
 _FORMATS = ("rgba8", "nv12")
+# Information only: where FRC puts each kind of content. Their quality stops nothing.
+_SURVEY = (["noise8_super_%s" % d for d in ("1_0", "2_0", "3_0", "4_0", "5_0", "6_0", "7_0", "8_0", "9_0",
+                                            "10_0", "12_0", "14_0", "m6_0", "6_6", "0_6", "6_2")]
+           + ["%s_super_%d_0" % (content, d)
+              for content in ("noise12", "noise16", "noise5", "blocks", "gradient", "sum")
+              for d in (3, 5, 6, 7, 9, 12)]
+           + ["%s_high_%d_0" % (content, d) for content in ("noise8", "noise12", "blocks") for d in (5, 6, 7)]
+           + ["noise8_super_%d_0_1080" % d for d in (3, 5, 6, 7)])
 # One component per process. Unknown names are refused, so a new case has to be put in a list.
 CASES = (["smoke"]
          + ["flat_" + c for c in _COMBINATIONS] + ["flat_1000"]
          + ["motion_" + c for c in _COMBINATIONS] + ["motion_speed_" + s for s in _SPEEDS]
+         + ["survey_" + s for s in _SURVEY]
          + ["history_%s_%s" % (f, b) for f in _FORMATS for b in _BREAKS]
          + ["%s_%s" % (what, f) for what in ("history_4k", "feed_cpu", "pace_30", "pace_30_pending")
             for f in _FORMATS]

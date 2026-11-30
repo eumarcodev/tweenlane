@@ -148,6 +148,15 @@ struct Motion {
   Shift from_a, from_b;
 };
 
+// B is A moved by (dx, dy). The place only: a cross-fade may be there as well.
+inline bool half_way(const Motion& m, int dx, int dy) {
+  const auto near_to = [](double value, double wanted) {
+    return std::abs(value - wanted) <= kHalfWithin;
+  };
+  return near_to(m.from_a.x, dx / 2.0) && near_to(m.from_a.y, dy / 2.0) &&
+         near_to(m.from_b.x, -dx / 2.0) && near_to(m.from_b.y, -dy / 2.0);
+}
+
 // B is A moved by (dx, dy).
 inline Motion judge_motion(const Plane& a, const Plane& b, const Plane& out, const Region& r, int dx,
                            int dy) {
@@ -170,8 +179,7 @@ inline Motion judge_motion(const Plane& a, const Plane& b, const Plane& out, con
   const auto near_to = [](double value, double wanted) {
     return std::abs(value - wanted) <= kHalfWithin;
   };
-  const bool half = near_to(m.from_a.x, dx / 2.0) && near_to(m.from_a.y, dy / 2.0) &&
-                    near_to(m.from_b.x, -dx / 2.0) && near_to(m.from_b.y, -dy / 2.0);
+  const bool half = half_way(m, dx, dy);
   // After one or two pixels a blend is the same as a picture half way, and counts as that.
   const double error = std::max(m.from_a.error, m.from_b.error);
   if (to_blend <= same && !(half && error <= 1.5 * kSamePicture)) return m.kind = Kind::blend, m;
@@ -193,6 +201,34 @@ inline Motion judge_motion(const Plane& a, const Plane& b, const Plane& out, con
 inline bool motion_passes(const Counts& c, bool strict) {
   return c.outputs > 0 && c.outside == 0 && (!strict || c.half == c.outputs);
 }
+
+// The numbers of a survey case. They decide nothing.
+struct SurveyStats {
+  int outputs = 0, half = 0, marker_half = 0;
+  double worst_error = 0;
+  Shift sum_a = {0, 0, 0}, sum_b = {0, 0, 0};
+  void add(const Motion& m, int dx, int dy, bool marker) {
+    ++outputs;
+    half += half_way(m, dx, dy) ? 1 : 0;
+    marker_half += marker ? 1 : 0;
+    worst_error = std::max({worst_error, m.from_a.error, m.from_b.error});
+    sum(sum_a, m.from_a);
+    sum(sum_b, m.from_b);
+  }
+  Shift from_a() const { return mean(sum_a); }
+  Shift from_b() const { return mean(sum_b); }
+
+ private:
+  static void sum(Shift& to, const Shift& s) {
+    to.x += s.x;
+    to.y += s.y;
+    to.error += s.error;
+  }
+  Shift mean(const Shift& s) const {
+    const double n = std::max(outputs, 1);
+    return {s.x / n, s.y / n, s.error / n};
+  }
+};
 
 // The bright bar in one row: where its middle is, and how wide it is, at the level half way between
 // the dark and the bright one. Width 0: there is none, or more than one.
