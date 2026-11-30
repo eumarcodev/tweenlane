@@ -393,3 +393,39 @@ Tweenlane existed, because the full set would take about 11 h of scoring and 3.5
 - [F18] Windows ML providers: <https://learn.microsoft.com/en-us/windows/ai/new-windows-ml/supported-execution-providers>
 - [F19] Shader Model 6.10 preview (read only through the search summary): <https://devblogs.microsoft.com/directx/announcing-agilitysdk-721-preview-and-more-shader-model-6-10-features/>
 - [F20] LPIPS: <https://github.com/richzhang/PerceptualSimilarity>
+
+## 11. Change of direction (30 November 2026)
+
+Decided by the author after the first measurements of FRC on the card. It overrides sections 1, 2 and 8
+where they differ.
+
+The real use is a console at 30 fps through a 1080p60 capture, with the application's own upscaling to
+4K. The GPU is mostly free there. FRC as it is already exists in such applications, so a thin wrapper
+adds nothing to the picture. **The generator should work in 1080p, before the upscaling**, where a
+neural network may fit the time. The application decides the order, and the library does not depend on
+it.
+
+Gates, in this order. Each one may end the project:
+
+| Gate | Does | Ends it when |
+|---|---|---|
+| 0 | a survey of the motion error of FRC; a reduced phase 1 | - |
+| 1. Quality | real 1080p60 clips with half of the frames hidden: FRC, FSR 3.1 if it can be used, blend and RIFE, against the hidden frames | RIFE does not get an average LPIPS at least 10 % below the better of FRC and FSR 3.1, or a clip is more than 5 % worse |
+| 2. Time | the winner in 1080p on the RX 9070 XT | p99 above 10 ms, after one try with a lighter version |
+| 3. A host | the current order, then the generator before the upscaling | the upscaler spoils the generated frames and there is no way around it |
+| 4. Play | the author alternates both without knowing which is which | no difference is noticed |
+
+The rule of gate 1 is fixed before anything is measured. A few clips give a wide interval, so it decides
+whether to go on. It does not show that FRC was beaten.
+
+Not now: an optical flow engine of our own, 60 to 120, HDR, a bigger measuring rig, 1.11.
+
+**RIFE, licenses read on 30 November 2026** (text only, nothing downloaded): the code of
+hzwer/Practical-RIFE, hzwer/ECCV2022-RIFE and nihui/rife-ncnn-vulkan is MIT, and the README of
+Practical-RIFE puts its linked models under the same MIT license. Not checked: the rights of the training
+data, and the models inside rife-ncnn-vulkan. Any download needs the author's yes.
+
+**A limit of FRC, measured on 30 November 2026** (rgba8, up to 14 pixels; also 16 and 32 in one
+content): displacements of 5, 6 and 7 pixels come out with the middle 1 pixel off, towards the negative
+side, in every smooth content tried, in SUPER and HIGH, and in 1080p. 1 to 4, 8 to 10, 12 and 14 are
+exact. The cause is inside FRC and was not seen. It is not worked around.
