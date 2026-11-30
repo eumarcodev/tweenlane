@@ -138,7 +138,7 @@ Host (capture, upscaling, present)
    v
 [4 Safety] deadline and confidence -> generated frame, or "hold A"
    v
-[5 Output] texture + fence + target time (middle of the pair)
+[5 Output] texture + fence + target time (middle of the pair + presentation delay)
    v
 Host decides when to present
 ```
@@ -148,8 +148,16 @@ Decisions:
 - **Direct3D 12 is the backbone**, on its own compute queue, synchronized by fences, with no CPU wait
   on the hot path and no copy to system memory in production.
 - **The library does not create windows, capture or present.** It reports the target time.
-- **The deadline is a rule:** a generated frame later than its target time plus 2 ms is dropped and
-  counted. The library never drops a real frame.
+- **One clock, the host's:** every time is in nanoseconds of one clock chosen by the host, which also
+  passes the current time to `tw_take`. B always arrives after the middle of its pair, so the target
+  time is that middle **plus a presentation delay** given at `tw_open`.
+- **The deadline is a rule:** a generated frame not ready, or not taken, by its target time plus a
+  margin (2 ms by default) is dropped and counted.
+- **The library never drops a real frame silently.** Each accepted picture gives exactly one `TW_OK`
+  or `TW_HOLD`, in order. When the GPU is so far behind that the ring has no free texture, or 64
+  results wait to be taken, `tw_feed` answers `TW_FULL` and the picture is not used.
+- **Two fences per picture:** the host's says when the picture is ready, the library's says when the
+  host may reuse its texture (the picture was copied into the ring).
 - **One pair in flight.** A longer queue only adds latency.
 - **Repeated content** (30 fps inside 60) is found and dropped before pairs are formed. Pairs with
   an interval above 1.5x the normal one generate nothing.
@@ -164,19 +172,19 @@ Own API (C ABI, sketch only):
 
 ```c
 typedef struct tw_session tw_session;
-tw_status tw_open(const tw_setup*, tw_session**);          /* device, size, color, engine */
-tw_status tw_feed(tw_session*, const tw_picture*);         /* texture, ready fence, time, discontinuity */
-tw_status tw_take(tw_session*, tw_tween* out);             /* TW_NOT_READY | TW_HOLD | TW_OK */
-tw_status tw_give_back(tw_session*, tw_tween*);            /* consumer fence */
-tw_status tw_stats_read(tw_session*, tw_stats*);           /* timings, holds, late, vram */
-void      tw_close(tw_session*);
+tw_status tw_open(const tw_setup*, tw_session**);          /* device, size, color, engine, interval, delay */
+tw_status tw_feed(tw_session*, const tw_picture*, tw_release*); /* texture, ready fence, time, flags -> release fence */
+tw_status tw_take(tw_session*, int64_t now_ns, tw_tween* out);  /* TW_OK | TW_HOLD | TW_NOT_READY | TW_EMPTY */
+tw_status tw_give_back(tw_session*, const tw_tween*, ID3D12Fence*, uint64_t); /* consumer fence; null: free now */
+tw_status tw_stats_read(tw_session*, tw_stats*);           /* results, holds by reason, vram (timings: 1.9) */
+tw_status tw_close(tw_session*);                           /* waits at most 2 s, then leaks and says TW_TIMEOUT */
 ```
 
 Repository layout:
 
 ```
 include/tweenlane/tweenlane.h
-src/core/            session, ring, deadline
+src/core/            session, schedule (pairs, ring, deadline), engine interface
 src/engines/         hold, blend, amf, flow, neural
 tools/common/        shared Windows helpers (process handling, SHA-256)
 tools/tw-guard/      memory watchdog (a test tool, not part of the library)

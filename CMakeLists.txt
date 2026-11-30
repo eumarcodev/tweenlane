@@ -23,9 +23,10 @@ endif()
 target_compile_definitions(tweenlane_warnings INTERFACE
   WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 
-add_library(tweenlane STATIC src/core/version.cpp)
+add_library(tweenlane STATIC
+  src/core/version.cpp src/core/schedule.cpp src/core/session.cpp)
 target_include_directories(tweenlane PUBLIC include)
-target_link_libraries(tweenlane PRIVATE tweenlane_warnings)
+target_link_libraries(tweenlane PRIVATE tweenlane_warnings dxgi)
 
 add_subdirectory(tools/common)
 
