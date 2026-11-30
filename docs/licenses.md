@@ -37,3 +37,22 @@ reading by the project, not legal advice.
   its output to train or tune another engine.
 - **Open question:** a host under the GPL that uses the FRC engine. The restriction on free software
   licenses must be analyzed before any such integration.
+
+## Quality metrics: LPIPS, PyTorch, torchvision and the AlexNet weights
+
+- **Read:** the package metadata (pip) of the versions installed for the metrics tool, on
+  30 November 2026, and the README of torchvision about pretrained models.
+- **LPIPS code** (`lpips` 0.1.4): BSD-2-Clause. Its small linear-layer weights ship inside the package.
+- **PyTorch** 2.15.0 (CPU build): metadata lists Apache-2.0, BSD-2-Clause, BSD-3-Clause, BSL-1.0,
+  ISC, MIT and Zlib components. **torchvision** 0.29.2: BSD (its metadata says "BSD").
+  numpy 2.5.4: BSD-3-Clause and others; scipy 1.18.1: BSD; pillow 13.0.0: MIT-CMU. None is
+  copied into this repository; they are installed by the user and pinned in
+  `tools/metrics/requirements.txt`.
+- **AlexNet weights** (`alexnet-owt-7be5be79.pth`, torchvision ImageNet model, which LPIPS loads as its
+  backbone): source `https://download.pytorch.org/models/alexnet-owt-7be5be79.pth`, SHA-256
+  `7be5be791159472b1fbf3c69796f7cb30dca7ad8466c2df70058c37116cdee02`. **No specific license was
+  found** for these weights, and torchvision's README says pretrained models may carry terms from
+  the data they were trained on.
+- **Allowed here:** use the weights only for local measurement, as a fixed instrument.
+- **Not done here:** distribute the weights (the metrics tool never downloads them: a missing file is
+  an error), or use them, or any score derived from them, to train or tune an engine.
